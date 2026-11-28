@@ -27,6 +27,7 @@ import {
   communityPilotUnchangedLog,
   communityPilotWindowMs,
 } from "../../src/lib/community-operations-moderation-schedule.js";
+import { readPilotDailyReport } from "./daily-report.js";
 
 const [phase, directory] = process.argv.slice(2);
 const password = process.env.NP_COMMUNITY_PILOT_PASSWORD;
@@ -215,6 +216,12 @@ try {
     const publicThread = await request(thread);
     assert.equal(publicThread.status, 200);
     assert.ok((await publicThread.text()).includes("개발 환경 설정 질문"));
+    const unanswered = await readData("/api/collections/forum-posts", reporter, {
+      board: uuid(board.id),
+      title: "테스트 데이터베이스를 어떻게 초기화하나요?",
+      body,
+      audience: "public",
+    });
     const commentsPath = `/api/collections/forum-posts/${postId}/comments`;
     // Each observation must belong to the same real detector window.
     const remaining = communityPilotWindowMs - (Date.now() % communityPilotWindowMs);
@@ -249,6 +256,7 @@ try {
       origin,
       buildId,
       postId,
+      unansweredQuestionId: uuid(unanswered.id),
       reportId: report.id,
       targetId: target.id,
       windowStartedAt,
@@ -447,6 +455,9 @@ try {
     assert.ok(await hasPublicComment());
     const incidentPage = `/admin/agents/incidents/${incidentId}`;
     assert.equal((await request(incidentPage, requester)).status, 200);
+    const dailyReport = await readPilotDailyReport(siteId, origin, (path) =>
+      request(path, requester),
+    );
     const [usage] = await db.select({ calls: count() }).from(npAgentProviderCalls);
     assert.equal(usage?.calls, 0);
     await saveReceipt("operations-handoff.json", {
@@ -455,7 +466,11 @@ try {
       scope: "isolated-community-pilot",
       incidentId,
       incidentPath: incidentPage,
-      nextAction: "Review the Incident and the two verified decisions in Agent Studio.",
+      dailyReport,
+      nextAction:
+        dailyReport.state === "available"
+          ? "Review the two verified decisions in Agent Studio. Follow the daily report links and check sources with incomplete coverage."
+          : "Review the two verified decisions in Agent Studio. Open the daily report path with a staff session to check remaining work.",
       reports: reports.length,
       reportEventId: reportEvidence.eventId,
       reportResolvedAt: dismissed.resolvedAt,
