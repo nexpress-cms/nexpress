@@ -18,6 +18,13 @@ storage directory. The preparation below runs from the
 generated project. `pilot_sources` points to this directory and `pilot_receipts`
 points to a new private directory outside the project.
 
+To exercise the daily report, the app needs the
+[GET route wrapper](../../packages/cli/templates/snapshot/src/app/api/admin/ops/community-daily-report/route.ts)
+and a matching framework build. For a local run before that bundle is published,
+use `apps/web` in a disposable, built workspace as the project directory.
+Its standalone entry point is `.next/standalone/apps/web/server.js`, with the
+asset links below placed under `.next/standalone/apps/web/`.
+
 ```sh
 pnpm dlx create-nexpress@0.1.42 developer-community
 cd developer-community
@@ -34,7 +41,7 @@ mkdir -p scripts/community-operations
 cp "$pilot_sources/host.ts" src/lib/community-operations-host.ts
 cp "$pilot_sources/moderation-schedule.ts" src/lib/community-operations-moderation-schedule.ts
 cp "$pilot_sources/bootstrap.ts" src/lib/bootstrap.ts
-cp "$pilot_sources/prepare.ts" "$pilot_sources/journey.ts" scripts/community-operations/
+cp "$pilot_sources/prepare.ts" "$pilot_sources/journey.ts" "$pilot_sources/daily-report.ts" scripts/community-operations/
 ```
 
 Export the pilot activation and synthetic requester ID. Keep the same
@@ -111,7 +118,8 @@ pnpm exec tsx scripts/community-operations/journey.ts finish "$pilot_receipts"
 ```
 
 `record` posts through the deployed member endpoints and writes the site,
-origin, local build ID, post, report, target, and detector window to `recorded.json`.
+origin, local build ID, moderated thread, separate unanswered question, report,
+target, and detector window to `recorded.json`.
 Run it once per fresh fixture. The private lock prevents a second recording.
 `finish` starts in a separate process. It checks the same deployment and exact
 report and waits for the real detector window to close. With scheduled
@@ -130,6 +138,18 @@ and confirms public visibility again.
 
 A completed run writes `operations-handoff.json` with the Incident path, action
 and approval identifiers, verification outcomes, the scheduled Worker job IDs when present, and the
-observed zero provider-call count. Once `finish` creates a plan, its requester session must
+observed zero provider-call count. After dismissal, the same staff session reads
+`GET /api/admin/ops/community-daily-report`. The handoff's `dailyReport`
+records the site's observation time and the visible cards with their counts,
+preview links, and board or queue links. Open those paths on the recorded origin
+with your own staff session. A `complete` zero means no matching work in that
+card's scope. A `partial` count is a lower bound even at zero. An `unavailable`
+card has a null count, and moderation access determines whether the reports
+card is included.
+
+If the deployment lacks the endpoint, access fails, or the response is invalid, the handoff records `dailyReport.state` as `unavailable` and keeps
+the verified moderation evidence. Open `dailyReport.path` to retry the read.
+
+Once `finish` creates a plan, its requester session must
 remain live through execution. If that session is lost, use a fresh isolated
 fixture for a full rerun.

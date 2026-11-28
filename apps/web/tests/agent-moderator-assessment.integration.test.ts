@@ -67,7 +67,9 @@ async function addCampaign(f: Fixture) {
     comments.push(comment);
   }
   if (!bucket || comments.length !== 5) throw new Error("Could not seed actual second campaign");
-  vi.setSystemTime(Math.max(f.options.now().getTime() + 1000, Date.parse(bucket) + 600001));
+  const closedAt = Date.parse(bucket) + 600_001;
+  f.advance(Math.max(1000, closedAt - f.options.now().getTime()) / 1000);
+  vi.setSystemTime(f.options.now());
   const collected = await f.runtimeCollector.collect({
     siteId,
     windowStartedAt: bucket,
