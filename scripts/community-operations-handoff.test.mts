@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { adoptPilotBoards, pilotBuildBoardIds } from "./community-operations/pilot-boards.js";
 import { readPilotDailyReport } from "./community-operations/daily-report.js";
 
 const path = "/api/admin/ops/community-daily-report";
@@ -52,5 +53,61 @@ test("an unreadable report leaves a retry path without evidence from another sit
   assert.deepEqual(
     await read(Response.json({ ...report, cards: [questions, report.cards[1]] })),
     unavailable,
+  );
+});
+
+test("adopts the built board identities in pilot order and reports conflicting or missing boards", () => {
+  const documents = [
+    { key: "general", id: "general-id", writeMode: "members" },
+    { key: "notice", id: "notice-id", writeMode: "staff" },
+    { key: "questions", id: "questions-id", writeMode: "members" },
+  ].map((doc) => ({
+    ...doc,
+    siteId: "default",
+    slug: doc.key,
+    status: "published",
+    visibility: "public",
+    audience: "public",
+    moderation: "published",
+    commentsEnabled: doc.key === "questions",
+    skin: "classic",
+  }));
+  const seed = documents.map(({ key, id }) => ({
+    collection: "forum-boards",
+    data: { key },
+    documentId: id,
+  }));
+  const ids = pilotBuildBoardIds(seed);
+  assert.deepEqual(adoptPilotBoards("default", documents, ids), [
+    { key: "notice", id: "notice-id" },
+    { key: "questions", id: "questions-id" },
+    { key: "general", id: "general-id" },
+  ]);
+  assert.throws(() => pilotBuildBoardIds([...seed, seed[0]]), /exactly one.*general/);
+  const incompatible = [
+    { ...documents[1], writeMode: "members" },
+    {
+      ...documents[2],
+      siteId: "other",
+      id: "replacement",
+      commentsEnabled: false,
+      audience: "members",
+    },
+  ];
+  assert.throws(
+    () => adoptPilotBoards("default", incompatible, ids),
+    (error: Error) => {
+      for (const field of [
+        "notice.writeMode",
+        "questions.siteId",
+        "questions.id",
+        "questions.commentsEnabled",
+        "questions.audience",
+        "general: missing",
+      ]) {
+        assert.ok(error.message.includes(field), field);
+      }
+      return true;
+    },
   );
 });

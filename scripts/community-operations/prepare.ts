@@ -1,15 +1,60 @@
-import { hashPassword, npMembers, npUsers, saveDocument } from "@nexpress/core";
-import { npRequireAuthUser } from "@nexpress/core/auth-contract";
+import { npRequireSiteBuildSeedArtifactV1 } from "@nexpress/app/lib/site-build-seed";
+import { hashPassword, npMembers, npUsers, withDeferredPostCommit } from "@nexpress/core";
+import { npParseBuildJsonV1 } from "@nexpress/core/agent-contract";
+import { npRequireAuthUser, type NpAuthUser } from "@nexpress/core/auth-contract";
+import { findDocuments, saveDocument, type NpTransaction } from "@nexpress/core/collections";
 import { getSiteById, withCurrentSite } from "@nexpress/core/sites";
 import { eq } from "drizzle-orm";
-import { writeFile } from "node:fs/promises";
+import { open, readFile, unlink } from "node:fs/promises";
+import { adoptPilotBoards, pilotBoards, pilotBuildBoardIds } from "./pilot-boards.js";
 import { communityPilot, ensureFor, getDb, shutdownBootstrap } from "../../src/lib/bootstrap.js";
 
 const password = process.env.NP_COMMUNITY_PILOT_PASSWORD;
 const staffId = process.env.NP_COMMUNITY_PILOT_STAFF_ID;
-const output = process.argv[2];
+const [output, flag, seedPath, ...extra] = process.argv.slice(2);
+if (flag !== undefined && (flag !== "--from-build" || !seedPath || extra.length))
+  throw new Error("Usage: prepare.ts <site.json> [--from-build <site-build.seed.json>]");
+
 if (!communityPilot || !password || !staffId || !output)
   throw new Error("Pilot setup is incomplete.");
+
+async function preparePilotBoards(
+  siteId: string,
+  user: NpAuthUser,
+  tx: NpTransaction,
+  buildIds?: ReadonlyMap<string, string>,
+) {
+  const collection = "forum-boards";
+  if (buildIds || (await findDocuments(collection, { limit: 1 }, user, { tx })).totalDocs > 0) {
+    const documents = [];
+    for (const { key } of pilotBoards) {
+      const { docs } = await findDocuments(collection, { where: { key }, limit: 1 }, user, { tx });
+      documents.push(...docs);
+    }
+    return { boardSource: "adopted", boards: adoptPilotBoards(siteId, documents, buildIds) };
+  }
+  const boards = [];
+  for (const { key, name, writeMode } of pilotBoards) {
+    const { doc } = await saveDocument(
+      collection,
+      null,
+      {
+        key,
+        name,
+        writeMode,
+        skin: "community-full",
+        audience: "public",
+        moderation: "published",
+        commentsEnabled: true,
+      },
+      user,
+      { status: "published", tx },
+    );
+    if (typeof doc.id !== "string") throw new Error(`Missing created board ID for "${key}".`);
+    boards.push({ key, id: doc.id });
+  }
+  return { boardSource: "created", boards };
+}
 
 try {
   await ensureFor("write");
@@ -28,55 +73,58 @@ try {
     role: staff.role,
     tokenVersion: staff.tokenVersion,
   });
+  const buildIds = seedPath
+    ? pilotBuildBoardIds(
+        npRequireSiteBuildSeedArtifactV1(npParseBuildJsonV1(await readFile(seedPath, "utf8"))).seed
+          .documents,
+      )
+    : undefined;
   const hash = await hashPassword(password);
-  // Seed disposable accounts. The journey uses the ordinary password endpoints.
-  await db.insert(npUsers).values({
-    email: "approver@example.test",
-    name: "Pilot Approver",
-    password: hash,
-    role: "admin",
-    isSuperAdmin: true,
-  });
-  await db.insert(npMembers).values(
-    ["member-one", "member-two", "member-three", "reporter"].map((handle) => ({
-      handle,
-      email: `${handle}@example.test`,
-      displayName: handle,
-      password: hash,
-      status: "active" as const,
-      emailVerified: true,
-    })),
-  );
-  const boards = [];
-  for (const [key, name] of [
-    ["notice", "공지"],
-    ["questions", "기술 질문"],
-    ["general", "자유 게시판"],
-  ]) {
-    const { doc } = await withCurrentSite(site.id, () =>
-      saveDocument(
-        "forum-boards",
-        null,
-        {
-          key,
-          name,
-          skin: "community-full",
-          writeMode: key === "notice" ? "staff" : "members",
-          audience: "public",
-          moderation: "published",
-          commentsEnabled: true,
-        },
-        user,
-        { status: "published" },
+  // Keep the private receipt exclusive and roll back all fixture writes on a conflict.
+  const receipt = await open(output, "wx", 0o600);
+  try {
+    await withCurrentSite(site.id, () =>
+      withDeferredPostCommit(() =>
+        db.transaction(
+          async (tx) => {
+            // The collection facade accepts the caller's Drizzle transaction as its opaque handle.
+            const prepared = await preparePilotBoards(
+              site.id,
+              user,
+              tx as unknown as NpTransaction,
+              buildIds,
+            );
+            await tx.insert(npUsers).values({
+              email: "approver@example.test",
+              name: "Pilot Approver",
+              password: hash,
+              role: "admin",
+              isSuperAdmin: true,
+            });
+            await tx.insert(npMembers).values(
+              ["member-one", "member-two", "member-three", "reporter"].map((handle) => ({
+                handle,
+                email: `${handle}@example.test`,
+                displayName: handle,
+                password: hash,
+                status: "active" as const,
+                emailVerified: true,
+              })),
+            );
+            await receipt.writeFile(
+              `${JSON.stringify({ siteId: site.id, origin: process.env.SITE_URL, ...prepared }, null, 2)}\n`,
+            );
+          },
+          { isolationLevel: "repeatable read" },
+        ),
       ),
     );
-    boards.push({ key, id: doc.id });
+  } catch (error) {
+    await unlink(output);
+    throw error;
+  } finally {
+    await receipt.close();
   }
-  await writeFile(
-    output,
-    `${JSON.stringify({ siteId: site.id, origin: process.env.SITE_URL, boards }, null, 2)}\n`,
-    { flag: "wx", mode: 0o600 },
-  );
 } finally {
   await shutdownBootstrap();
 }

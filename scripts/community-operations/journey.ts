@@ -175,17 +175,26 @@ try {
   assert.ok(buildId);
 
   if (phase === "record") {
-    const reservation = await open(resolve(receipts, "record.lock"), "wx", 0o600);
-    await reservation.close();
     assert.ok(Array.isArray(site.boards));
+    const boards = site.boards.map((item: unknown) => {
+      const board = record(item);
+      return { key: text(board.key), id: uuid(board.id) };
+    });
     assert.deepEqual(
-      site.boards.map((item) => text(record(item).key)),
+      boards.map(({ key }) => key),
       ["notice", "questions", "general"],
     );
-    for (const { key } of site.boards.map(record)) {
-      assert.equal((await request(`/boards/${text(key)}`)).status, 200);
+    assert.ok(
+      site.boardSource === undefined ||
+        site.boardSource === "created" ||
+        site.boardSource === "adopted",
+    );
+    const reservation = await open(resolve(receipts, "record.lock"), "wx", 0o600);
+    await reservation.close();
+    for (const { key } of boards) {
+      assert.equal((await request(`/boards/${key}`)).status, 200);
     }
-    const board = site.boards.map(record).find((item) => item.key === "questions");
+    const board = boards.find((item) => item.key === "questions");
     assert.ok(board);
     const authors = await Promise.all(
       ["member-one", "member-two", "member-three"].map((user) => login(user, true)),
@@ -205,7 +214,7 @@ try {
     ];
     const post = record(
       await readData("/api/collections/forum-posts", authors[0], {
-        board: uuid(board.id),
+        board: board.id,
         title: "개발 환경 설정 질문",
         body,
         audience: "public",
@@ -217,7 +226,7 @@ try {
     assert.equal(publicThread.status, 200);
     assert.ok((await publicThread.text()).includes("개발 환경 설정 질문"));
     const unanswered = await readData("/api/collections/forum-posts", reporter, {
-      board: uuid(board.id),
+      board: board.id,
       title: "테스트 데이터베이스를 어떻게 초기화하나요?",
       body,
       audience: "public",
@@ -256,6 +265,8 @@ try {
       origin,
       buildId,
       postId,
+      boards,
+      ...(site.boardSource !== undefined && { boardSource: site.boardSource }),
       unansweredQuestionId: uuid(unanswered.id),
       reportId: report.id,
       targetId: target.id,
@@ -265,6 +276,8 @@ try {
   } else {
     const saved = await readReceipt("recorded.json");
     assert.deepEqual([saved.siteId, saved.origin, saved.buildId], [siteId, origin, buildId]);
+    if (saved.boardSource !== undefined) assert.equal(saved.boardSource, site.boardSource);
+    if (saved.boards !== undefined) assert.deepEqual(saved.boards, site.boards);
     const windowStartedAt = text(saved.windowStartedAt);
     const postId = uuid(saved.postId);
     const targetId = uuid(saved.targetId);
