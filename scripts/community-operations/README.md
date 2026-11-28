@@ -25,6 +25,10 @@ use `apps/web` in a disposable, built workspace as the project directory.
 Its standalone entry point is `.next/standalone/apps/web/server.js`, with the
 asset links below placed under `.next/standalone/apps/web/`.
 
+For a new standalone project, initialize the site and requester account below.
+For an existing isolated Build project with the same site and requester setup,
+start at the command that copies the pilot files.
+
 ```sh
 pnpm dlx create-nexpress@0.1.42 developer-community
 cd developer-community
@@ -36,12 +40,17 @@ NP_ADMIN_EMAIL=requester@example.test NP_ADMIN_NAME='Pilot Requester' \
   NP_ADMIN_THEME=community NP_SITE_NAME='개발자 커뮤니티' \
   NP_SETUP_RUN_MIGRATIONS=false NP_SETUP_SAMPLE_CONTENT=false \
   pnpm run setup -- --non-interactive
+```
 
+Copy the pilot files into the initialized project.
+
+```sh
 mkdir -p scripts/community-operations
 cp "$pilot_sources/host.ts" src/lib/community-operations-host.ts
 cp "$pilot_sources/moderation-schedule.ts" src/lib/community-operations-moderation-schedule.ts
 cp "$pilot_sources/bootstrap.ts" src/lib/bootstrap.ts
-cp "$pilot_sources/prepare.ts" "$pilot_sources/journey.ts" "$pilot_sources/daily-report.ts" scripts/community-operations/
+cp "$pilot_sources/prepare.ts" "$pilot_sources/journey.ts" "$pilot_sources/daily-report.ts" \
+  "$pilot_sources/pilot-boards.ts" scripts/community-operations/
 ```
 
 Export the pilot activation and synthetic requester ID. Keep the same
@@ -60,8 +69,34 @@ approval-bound content response path. Both staff decision sessions come from
 the pilot's password endpoint. Approval and response execution verify live session
 identity and original login time. The observer and collector admit no model work.
 
+For a Build project, publish the reviewed boards with its generated
+`pnpm seed:content` command if they have not been materialized yet. Then prepare
+the pilot against the same local site and seed file.
+
+```sh
+pnpm exec tsx scripts/community-operations/prepare.ts "$pilot_receipts/site.json" \
+  --from-build ./site-build.seed.json
+```
+
+This checks the seed IDs against the stored boards. All three must be published,
+public, and reachable by their keys. The notice board must be staff-write and
+the questions and general boards must be member-write. The questions board
+must publish member posts immediately and allow replies. The pilot preserves
+board IDs, display settings, content, and unrelated boards. A missing board or
+policy conflict reports the key and field before any fixture accounts are added.
+
+Run the standalone pilot preparation with only the receipt path.
+
 ```sh
 pnpm exec tsx scripts/community-operations/prepare.ts "$pilot_receipts/site.json"
+```
+
+Preparation adopts compatible boards by key on the current site or creates the
+three sample boards if the site has no boards. A partially configured site reports the missing keys.
+Run preparation once in the disposable project with fresh pilot accounts.
+`site.json` records `boardSource` (`adopted` or `created`) and the actual IDs.
+
+```sh
 pnpm typecheck
 pnpm build
 ```
@@ -118,7 +153,7 @@ pnpm exec tsx scripts/community-operations/journey.ts finish "$pilot_receipts"
 ```
 
 `record` posts through the deployed member endpoints and writes the site,
-origin, local build ID, moderated thread, separate unanswered question, report,
+origin, local build ID, board IDs and source, moderated thread, separate unanswered question, report,
 target, and detector window to `recorded.json`.
 Run it once per fresh fixture. The private lock prevents a second recording.
 `finish` starts in a separate process. It checks the same deployment and exact
@@ -137,7 +172,8 @@ the requester dismisses the synthetic report in the existing community queue
 and confirms public visibility again.
 
 A completed run writes `operations-handoff.json` with the Incident path, action
-and approval identifiers, verification outcomes, the scheduled Worker job IDs when present, and the
+and approval identifiers, original board IDs and source, verification outcomes,
+the scheduled Worker job IDs when present, and the
 observed zero provider-call count. After dismissal, the same staff session reads
 `GET /api/admin/ops/community-daily-report`. The handoff's `dailyReport`
 records the site's observation time and the visible cards with their counts,
