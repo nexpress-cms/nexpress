@@ -18,7 +18,10 @@ function receiptObject(value: unknown): asserts value is Record<string, unknown>
 function questions(report: Report) {
   assert.ok(report.state === "available", "The daily report is unavailable.");
   const card = report.cards.find(({ id }) => id === "questions");
-  assert.ok(card?.state === "complete" && card.items, "The questions card must be complete.");
+  assert.ok(
+    (card?.state === "complete" || card?.state === "partial") && card.items,
+    "The questions card is unavailable.",
+  );
   const hrefs = card.items.map(({ href }) => href);
   assert.ok(
     typeof card.count === "number" &&
@@ -26,16 +29,22 @@ function questions(report: Report) {
       new Set(hrefs).size === hrefs.length,
     "Invalid questions preview.",
   );
-  return { count: card.count, hrefs, asOf: report.asOf };
+  return { ...observation({ ...card, asOf: report.asOf }), hrefs };
 }
 
 function listedQuestion(report: Report, href: string, explicit: boolean) {
   const card = questions(report);
-  if (!explicit)
+  if (!explicit) {
+    assert.equal(
+      card.state,
+      "complete",
+      "The questions card must be complete to use the sample reply.",
+    );
     assert.ok(
       card.count === 1 && card.hrefs[0] === href,
       "Expected the pilot question as the only unanswered item. Select a question path and reply file for a multi-question report.",
     );
+  }
   assert.ok(card.hrefs.includes(href), "The selected question is not listed in the report.");
   return card;
 }
@@ -46,7 +55,17 @@ function observation(value: unknown) {
     typeof value.count === "number" && Number.isSafeInteger(value.count) && value.count >= 0,
   );
   assert.ok(typeof value.asOf === "string" && Number.isFinite(Date.parse(value.asOf)));
-  return { count: value.count, asOf: value.asOf };
+  const counts = { count: value.count, asOf: value.asOf };
+  if (value.state === "partial") {
+    assert.ok(
+      typeof value.description === "string" && value.description.trim(),
+      "Missing question sample scope.",
+    );
+    return { ...counts, state: "partial" as const, description: value.description };
+  }
+  // Receipts written before sampled questions were supported always used complete reports.
+  assert.ok(value.state === undefined || value.state === "complete", "Invalid question coverage.");
+  return { ...counts, state: "complete" as const };
 }
 
 export async function followUpPilotQuestion(input: {
@@ -154,8 +173,14 @@ export async function followUpPilotQuestion(input: {
       "The reply differs from the reservation.",
     );
     const saved = observation(prior.before);
+    assert.ok(
+      selection || saved.state === "complete",
+      "Select the sampled question explicitly to verify its reply.",
+    );
     receiptObject(prior.before);
-    const hrefs = prior.before.hrefs ?? (primary && saved.count === 1 ? [href] : undefined);
+    const hrefs =
+      prior.before.hrefs ??
+      (primary && saved.state === "complete" && saved.count === 1 ? [href] : undefined);
     assert.ok(
       Array.isArray(hrefs) &&
         hrefs.every((item: unknown) => typeof item === "string") &&
@@ -172,7 +197,6 @@ export async function followUpPilotQuestion(input: {
         "The previously verified reply has changed.",
       );
       verifiedAfter = observation(prior.after);
-      assert.equal(verifiedAfter.count, before.count - 1);
       assert.ok(Date.parse(verifiedAfter.asOf) >= Date.parse(before.asOf));
     }
   }
@@ -194,18 +218,21 @@ export async function followUpPilotQuestion(input: {
     "The public reply does not match the pilot member and answer.",
   );
   if (postedId !== undefined) assert.equal(comment.id, postedId);
-  const card = questions(await input.readReport());
-  assert.ok(!card.hrefs.includes(href), "The selected question is still listed as unanswered.");
+  const { hrefs: currentHrefs, ...current } = questions(await input.readReport());
+  assert.ok(!currentHrefs.includes(href), "The selected question is still listed as unanswered.");
   assert.ok(
-    Date.parse(card.asOf) >= Date.parse(before.asOf),
+    Date.parse(current.asOf) >= Date.parse(before.asOf),
     "The report predates the reply reservation.",
   );
-  if (!verifiedAfter) {
-    assert.equal(card.count, before.count - 1, "Expected one fewer unanswered question.");
-    assert.ok(
-      before.hrefs.every((other) => other === href || card.hrefs.includes(other)),
-      "Another previously listed question is no longer unanswered.",
-    );
+  const after = verifiedAfter ?? current;
+  if (before.state === "complete" && after.state === "complete") {
+    assert.equal(after.count, before.count - 1, "Expected one fewer unanswered question.");
+    if (!verifiedAfter) {
+      assert.ok(
+        before.hrefs.every((other) => other === href || currentHrefs.includes(other)),
+        "Another previously listed question is no longer unanswered.",
+      );
+    }
   }
   const result = {
     state: "verified",
@@ -215,7 +242,7 @@ export async function followUpPilotQuestion(input: {
     memberId,
     bodyMd: reply,
     before,
-    after: verifiedAfter ?? { count: card.count, asOf: card.asOf },
+    after,
   };
   if (verifiedAfter) return result;
   const temporary = `${resultPath}.${randomUUID()}.tmp`;

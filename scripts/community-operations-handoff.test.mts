@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { followUpPilotQuestion } from "./community-operations/question-follow-up.js";
 import { adoptPilotBoards, pilotBuildBoardIds } from "./community-operations/pilot-boards.js";
 import {
@@ -201,20 +201,20 @@ test("only the handed-off question can reserve a reply, even across an ambiguous
   );
 });
 
-test("a question posted after handoff can be selected from the live report and retried once answered", async (t) => {
+async function verifySelectedReply(t: TestContext, coverage: "complete" | "partial") {
   const receipts = await mkdtemp(join(tmpdir(), "np-pilot-selection-"));
   t.after(() => rm(receipts, { recursive: true, force: true }));
   const primary = "00000000-0000-4000-8000-000000000001";
   const selected = "00000000-0000-4000-8000-000000000002";
   const href = (id: string) => `/boards/questions/${id}`;
-  function observe(ids: string[]) {
+  function observe(ids: string[], state = coverage) {
     return parsePilotDailyReport(
       {
         ...report,
         cards: [
           {
             ...report.cards[0],
-            state: "complete",
+            state,
             count: ids.length,
             items: ids.map((id) => ({ href: href(id), label: id })),
           },
@@ -233,7 +233,7 @@ test("a question posted after handoff can be selected from the live report and r
     origin,
     buildId: "build",
     unansweredQuestionId: primary,
-    dailyReport: observe([primary]),
+    dailyReport: observe([primary], "complete"),
   };
   const reply = {
     id: "reply",
@@ -287,7 +287,7 @@ test("a question posted after handoff can be selected from the live report and r
         post: async (body: string) => {
           assert.equal(body, bodyMd);
           posts++;
-          ids = ["unrelated"];
+          ids = coverage === "complete" ? ["unrelated"] : ["unrelated", "new-question"];
           return reply.id;
         },
       };
@@ -296,7 +296,7 @@ test("a question posted after handoff can be selected from the live report and r
   await assert.rejects(
     followUpPilotQuestion({
       ...input,
-      handoff: { ...handoff, dailyReport: observe([primary, selected]) },
+      handoff: { ...handoff, dailyReport: observe([primary, selected], "complete") },
       selection: undefined,
     }),
     /only unanswered/,
@@ -309,21 +309,33 @@ test("a question posted after handoff can be selected from the live report and r
       ...input,
       readReport: async () => parsePilotDailyReport(report, "default", origin),
     }),
-    /must be complete/,
+    /not listed/,
   );
   assert.equal(posts, 0);
-  await assert.rejects(followUpPilotQuestion(input), /another previously listed/i);
-  ids = [primary];
+  if (coverage === "complete") {
+    await assert.rejects(followUpPilotQuestion(input), /another previously listed/i);
+    ids = [primary];
+  }
   const result = await followUpPilotQuestion(input);
   assert.deepEqual(
     [result.questionId, result.replyId, result.before.count, result.after.count],
-    [selected, reply.id, 2, 1],
+    [selected, reply.id, 2, coverage === "complete" ? 1 : 2],
   );
-  assert.deepEqual(await readdir(receipts), [`question-follow-up-${selected}.json`]);
-  ids = []; // The remaining question was answered after the successful verification.
+  assert.equal(result.before.state, coverage);
+  assert.equal(result.after.state, coverage);
+  const receipt = `question-follow-up-${selected}.json`;
+  assert.deepEqual(await readdir(receipts), [receipt]);
+  if (coverage === "complete") {
+    // Older verified receipts stored counts without coverage.
+    const legacy = JSON.parse(await readFile(join(receipts, receipt), "utf8"));
+    delete legacy.before.state;
+    delete legacy.after.state;
+    await writeFile(join(receipts, receipt), JSON.stringify(legacy));
+  }
   assert.deepEqual(
     await followUpPilotQuestion({
       ...input,
+      readReport: async () => observe([], coverage === "complete" ? "partial" : "complete"),
       handoff: { ...handoff, dailyReport: { state: "unavailable", path, httpStatus: 503 } },
     }),
     result,
@@ -343,4 +355,10 @@ test("a question posted after handoff can be selected from the live report and r
     /differs from the reservation/,
   );
   assert.equal(posts, 1);
-});
+}
+
+test("a question posted after handoff can be selected from the live report and retried once answered", (t) =>
+  verifySelectedReply(t, "complete"));
+
+test("an explicit reply in a moving sample verifies the thread and replays the observed counts", (t) =>
+  verifySelectedReply(t, "partial"));
