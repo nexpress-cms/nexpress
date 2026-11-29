@@ -6,7 +6,7 @@ import type { NpCommentListWire } from "@nexpress/core/community-contract";
 import { parsePilotDailyReport, type readPilotDailyReport } from "./daily-report.js";
 
 const member = "member-one";
-const reply =
+const sampleReply =
   "테스트 전용 데이터베이스를 준비하고 프로젝트의 DATABASE_URL이 그곳을 가리키는지 확인한 뒤 pnpm db:migrate를 실행하세요.";
 
 type Report = Awaited<ReturnType<typeof readPilotDailyReport>>;
@@ -19,16 +19,34 @@ function questions(report: Report) {
   assert.ok(report.state === "available", "The daily report is unavailable.");
   const card = report.cards.find(({ id }) => id === "questions");
   assert.ok(card?.state === "complete" && card.items, "The questions card must be complete.");
-  return { count: card.count, items: card.items, asOf: report.asOf };
+  const hrefs = card.items.map(({ href }) => href);
+  assert.ok(
+    typeof card.count === "number" &&
+      card.count >= hrefs.length &&
+      new Set(hrefs).size === hrefs.length,
+    "Invalid questions preview.",
+  );
+  return { count: card.count, hrefs, asOf: report.asOf };
 }
 
-function singleQuestion(report: Report, href: string) {
+function listedQuestion(report: Report, href: string, explicit: boolean) {
   const card = questions(report);
-  assert.ok(
-    card.count === 1 && card.items.length === 1 && card.items[0].href === href,
-    "Expected the pilot question as the only unanswered item.",
-  );
+  if (!explicit)
+    assert.ok(
+      card.count === 1 && card.hrefs[0] === href,
+      "Expected the pilot question as the only unanswered item. Select a question path and reply file for a multi-question report.",
+    );
+  assert.ok(card.hrefs.includes(href), "The selected question is not listed in the report.");
   return card;
+}
+
+function observation(value: unknown) {
+  receiptObject(value);
+  assert.ok(
+    typeof value.count === "number" && Number.isSafeInteger(value.count) && value.count >= 0,
+  );
+  assert.ok(typeof value.asOf === "string" && Number.isFinite(Date.parse(value.asOf)));
+  return { count: value.count, asOf: value.asOf };
 }
 
 export async function followUpPilotQuestion(input: {
@@ -36,41 +54,51 @@ export async function followUpPilotQuestion(input: {
   siteId: string;
   origin: string;
   buildId: string;
-  questionId: string;
+  recordedQuestionId: string;
+  selection?: { questionId: string; bodyMd: string };
   handoff: Record<string, unknown>;
   readReport: () => Promise<Report>;
   openThread: (href: string) => Promise<Response>;
-  publicComments: () => Promise<NpCommentListWire>;
+  publicComments: (questionId: string) => Promise<NpCommentListWire>;
   loginForReply: (
     handle: string,
+    questionId: string,
   ) => Promise<{ memberId: string; post: (body: string) => Promise<string> }>;
 }) {
-  const { handoff, siteId, origin, buildId, questionId } = input;
+  const { handoff, siteId, origin, buildId, selection } = input;
+  const questionId = selection?.questionId ?? input.recordedQuestionId;
+  const href = `/boards/questions/${questionId}`;
+  const reply = selection?.bodyMd ?? sampleReply;
   assert.equal(handoff.schemaVersion, "np.community-operations-pilot.v1");
   assert.equal(handoff.scope, "isolated-community-pilot");
   assert.deepEqual(
     [handoff.siteId, handoff.origin, handoff.buildId, handoff.unansweredQuestionId],
-    [siteId, origin, buildId, questionId],
+    [siteId, origin, buildId, input.recordedQuestionId],
   );
   const snapshot = handoff.dailyReport;
   receiptObject(snapshot);
   assert.equal(snapshot.state, "available", "The handoff has no available daily report.");
   const original = parsePilotDailyReport(snapshot, siteId, origin);
-  const item = singleQuestion(original, `/boards/questions/${questionId}`).items[0];
-  const thread = await input.openThread(item.href);
+  listedQuestion(original, href, !!selection);
+  const thread = await input.openThread(href);
   assert.equal(thread.status, 200, "The report link must open the public question.");
   await thread.body?.cancel();
 
-  const resultPath = join(input.receipts, "question-follow-up.json");
-  const identity = { siteId, origin, buildId, questionId, href: item.href };
-  const replies = await input.publicComments();
-  let beforeAsOf: string;
+  // Keep the original file for the primary question, including old reservations.
+  const primary = questionId === input.recordedQuestionId;
+  const name = primary
+    ? "question-follow-up.json"
+    : `question-follow-up-${encodeURIComponent(questionId)}.json`;
+  const resultPath = join(input.receipts, name);
+  const identity = { siteId, origin, buildId, questionId, href };
+  const replies = await input.publicComments(questionId);
+  let before: ReturnType<typeof questions>;
   let memberId: string;
   let postedId: string | undefined;
-  let previouslyVerified = false;
+  let verifiedAfter: ReturnType<typeof observation> | undefined;
   if (replies.totalDocs === 0) {
-    beforeAsOf = singleQuestion(await input.readReport(), item.href).asOf;
-    const session = await input.loginForReply(member);
+    before = listedQuestion(await input.readReport(), href, !!selection);
+    const session = await input.loginForReply(member, questionId);
     memberId = session.memberId;
     // The ordinary member endpoint has no idempotency key. Reserve before sending,
     // including when a response could be lost after its database commit.
@@ -81,7 +109,8 @@ export async function followUpPilotQuestion(input: {
           state: "pending",
           ...identity,
           memberId,
-          before: { count: 1, asOf: beforeAsOf },
+          bodyMd: reply,
+          before,
         }) + "\n",
         {
           flag: "wx",
@@ -113,22 +142,34 @@ export async function followUpPilotQuestion(input: {
     for (const [field, expected] of Object.entries(identity)) assert.equal(prior[field], expected);
     assert.ok(typeof prior.memberId === "string" && prior.memberId);
     memberId = prior.memberId;
-    receiptObject(prior.before);
-    assert.equal(prior.before.count, 1);
     assert.ok(
-      typeof prior.before.asOf === "string" && Number.isFinite(Date.parse(prior.before.asOf)),
+      (prior.bodyMd ?? (primary ? sampleReply : undefined)) === reply,
+      "The reply differs from the reservation.",
     );
-    beforeAsOf = prior.before.asOf;
+    const saved = observation(prior.before);
+    receiptObject(prior.before);
+    const hrefs = prior.before.hrefs ?? (primary && saved.count === 1 ? [href] : undefined);
+    assert.ok(
+      Array.isArray(hrefs) &&
+        hrefs.every((item: unknown) => typeof item === "string") &&
+        hrefs.includes(href) &&
+        new Set(hrefs).size === hrefs.length &&
+        hrefs.length <= saved.count,
+      "Invalid question reservation.",
+    );
+    before = { ...saved, hrefs };
     if (prior.state === "verified") {
       assert.equal(
         prior.replyId,
         replies.comments[0]?.id,
         "The previously verified reply has changed.",
       );
-      previouslyVerified = true;
+      verifiedAfter = observation(prior.after);
+      assert.equal(verifiedAfter.count, before.count - 1);
+      assert.ok(Date.parse(verifiedAfter.asOf) >= Date.parse(before.asOf));
     }
   }
-  const visible = postedId === undefined ? replies : await input.publicComments();
+  const visible = postedId === undefined ? replies : await input.publicComments(questionId);
   const [comment] = visible.comments;
   assert.ok(
     visible.totalDocs === 1 && visible.comments.length === 1 && comment,
@@ -147,24 +188,29 @@ export async function followUpPilotQuestion(input: {
   );
   if (postedId !== undefined) assert.equal(comment.id, postedId);
   const card = questions(await input.readReport());
+  assert.ok(!card.hrefs.includes(href), "The selected question is still listed as unanswered.");
   assert.ok(
-    card.count === 0 && card.items.length === 0,
-    "The live report still contains unanswered questions.",
-  );
-  assert.ok(
-    Date.parse(card.asOf) >= Date.parse(beforeAsOf),
+    Date.parse(card.asOf) >= Date.parse(before.asOf),
     "The report predates the reply reservation.",
   );
+  if (!verifiedAfter) {
+    assert.equal(card.count, before.count - 1, "Expected one fewer unanswered question.");
+    assert.ok(
+      before.hrefs.every((other) => other === href || card.hrefs.includes(other)),
+      "Another previously listed question is no longer unanswered.",
+    );
+  }
   const result = {
     state: "verified",
     ...identity,
     replyId: comment.id,
     member,
     memberId,
-    before: { count: 1, asOf: beforeAsOf },
-    after: { count: card.count, asOf: card.asOf },
+    bodyMd: reply,
+    before,
+    after: verifiedAfter ?? { count: card.count, asOf: card.asOf },
   };
-  if (previouslyVerified) return result;
+  if (verifiedAfter) return result;
   const temporary = `${resultPath}.${randomUUID()}.tmp`;
   try {
     await writeFile(temporary, JSON.stringify(result, null, 2) + "\n", { mode: 0o600, flag: "wx" });
