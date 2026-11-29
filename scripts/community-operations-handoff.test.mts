@@ -253,7 +253,27 @@ async function verifySelectedReply(t: TestContext, coverage: "complete" | "parti
     author: { handle: "member-one", displayName: "Pilot member", avatarUrl: null },
     reactions: { counts: {}, mine: [] },
   };
+  const other = {
+    ...reply,
+    id: "another-reply",
+    memberId: "another-member",
+    author: { ...reply.author, handle: "member-two" },
+  };
+  function publicThread(comments: (typeof reply)[]) {
+    return (id: string, offset: number) => {
+      assert.equal(id, selected);
+      return Promise.resolve({
+        comments: comments.slice(offset, offset + 1),
+        totalDocs: comments.length,
+        limit: 1,
+        offset,
+        hasNextPage: offset + 1 < comments.length,
+        hasPrevPage: offset > 0,
+      });
+    };
+  }
   let ids = [primary];
+  const visible: (typeof reply)[] = [];
   let posts = 0;
   const input = {
     receipts,
@@ -268,17 +288,7 @@ async function verifySelectedReply(t: TestContext, coverage: "complete" | "parti
       assert.equal(link, href(selected));
       return new Response();
     },
-    publicComments: async (id: string) => {
-      assert.equal(id, selected);
-      return {
-        comments: posts ? [reply] : [],
-        totalDocs: posts,
-        limit: 20,
-        offset: 0,
-        hasNextPage: false,
-        hasPrevPage: false,
-      };
-    },
+    publicComments: publicThread(visible),
     loginForReply: async (handle: string, id: string) => {
       assert.equal(handle, reply.author.handle);
       assert.equal(id, selected);
@@ -287,6 +297,7 @@ async function verifySelectedReply(t: TestContext, coverage: "complete" | "parti
         post: async (body: string) => {
           assert.equal(body, bodyMd);
           posts++;
+          visible.push(reply);
           ids = coverage === "complete" ? ["unrelated"] : ["unrelated", "new-question"];
           return reply.id;
         },
@@ -314,6 +325,10 @@ async function verifySelectedReply(t: TestContext, coverage: "complete" | "parti
   assert.equal(posts, 0);
   if (coverage === "complete") {
     await assert.rejects(followUpPilotQuestion(input), /another previously listed/i);
+    await assert.rejects(
+      followUpPilotQuestion({ ...input, publicComments: publicThread([reply, other]) }),
+      /exactly one public reply/,
+    );
     ids = [primary];
   }
   const result = await followUpPilotQuestion(input);
@@ -332,14 +347,23 @@ async function verifySelectedReply(t: TestContext, coverage: "complete" | "parti
     delete legacy.after.state;
     await writeFile(join(receipts, receipt), JSON.stringify(legacy));
   }
-  assert.deepEqual(
-    await followUpPilotQuestion({
+  const replay = (comments: (typeof reply)[]) =>
+    followUpPilotQuestion({
       ...input,
-      readReport: async () => observe([], coverage === "complete" ? "partial" : "complete"),
+      publicComments: publicThread(comments),
+      loginForReply: () => assert.fail("Replay must not start a member write session"),
+      readReport: () =>
+        Promise.resolve(observe([], coverage === "complete" ? "partial" : "complete")),
       handoff: { ...handoff, dailyReport: { state: "unavailable", path, httpStatus: 503 } },
-    }),
-    result,
-  );
+    });
+  const saved = await readFile(join(receipts, receipt), "utf8");
+  assert.deepEqual(await replay([reply, other]), result);
+  assert.deepEqual(await replay([other, reply]), result);
+  await assert.rejects(replay([other, { ...reply, bodyMd: "edited" }]), /does not match/);
+  await assert.rejects(replay([{ ...other, id: reply.id }]), /does not match/);
+  await assert.rejects(replay([{ ...reply, id: other.id }]), /could not find the recorded reply/i);
+  await assert.rejects(replay([]), /could not find the recorded reply/i);
+  assert.equal(await readFile(join(receipts, receipt), "utf8"), saved);
   await assert.rejects(
     followUpPilotQuestion({
       ...input,
