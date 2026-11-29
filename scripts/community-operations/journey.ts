@@ -295,7 +295,7 @@ try {
     if (args.length) {
       const [href, file] = args;
       const prefix = "/boards/questions/";
-      assert.ok(href.startsWith(prefix), "Select a question path from the handoff.");
+      assert.ok(href.startsWith(prefix), "Select a question path from the current daily report.");
       const selectedId = uuid(href.slice(prefix.length));
       const { bodyMd } = npRequireCommentCreateRequest({
         bodyMd: (await readFile(file, "utf8")).replace(/\r?\n$/u, ""),
@@ -540,7 +540,7 @@ try {
       dailyReport,
       nextAction:
         dailyReport.state === "available"
-          ? "Review the two verified decisions in Agent Studio. To answer one listed question, run journey.ts answer with this receipt directory, its question path and a reply file. Follow the report links to check sources with incomplete coverage."
+          ? "Review the two verified decisions in Agent Studio. Open the current daily report to choose an unanswered question. Run journey.ts answer with this receipt directory, its question path and a reply file. Follow the report links to check sources with incomplete coverage."
           : "Review the two verified decisions in Agent Studio. Open the daily report path with a staff session to check remaining work.",
       reports: reports.length,
       reportEventId: reportEvidence.eventId,

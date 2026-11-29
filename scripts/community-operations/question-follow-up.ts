@@ -77,9 +77,16 @@ export async function followUpPilotQuestion(input: {
   );
   const snapshot = handoff.dailyReport;
   receiptObject(snapshot);
-  assert.equal(snapshot.state, "available", "The handoff has no available daily report.");
-  const original = parsePilotDailyReport(snapshot, siteId, origin);
-  listedQuestion(original, href, !!selection);
+  if (snapshot.state === "available") {
+    const original = parsePilotDailyReport(snapshot, siteId, origin);
+    // Only the canned reply is tied to the sole question in the original report.
+    if (!selection) listedQuestion(original, href, false);
+  } else {
+    assert.ok(
+      snapshot.state === "unavailable" && selection,
+      "The handoff has no available daily report.",
+    );
+  }
   const thread = await input.openThread(href);
   assert.equal(thread.status, 200, "The report link must open the public question.");
   await thread.body?.cancel();
