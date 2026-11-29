@@ -229,10 +229,14 @@ Use the same private receipt directory, question path and reply text on
 retry. The primary question keeps `question-follow-up.json`. Other
 questions use `question-follow-up-<uuid>.json`. Each file reserves one
 submission before the HTTP request and records the member, reply, and
-before/after report observations. On replay the command finds the saved
-reply ID in the public thread and checks its author and Markdown body, even
-after other members join the discussion. A changed or missing reply fails
-verification. The original counts and receipt are preserved.
+before/after report observations. As soon as the POST returns a reply ID,
+the command saves it in a private `.response` file beside the reservation.
+If the public thread or daily report cannot be read, rerun the same command
+with that directory. It finds the saved ID in the public thread and checks
+its author and Markdown body, even after other members join the discussion.
+Successful verification records the ID in the main receipt and removes the
+temporary response file. Later replays preserve the verified counts and
+receipt. A changed or missing reply fails verification.
 
 If the POST response was lost before a reply ID was saved, recovery requires
 exactly one public reply that matches the reservation. If the thread is

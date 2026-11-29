@@ -323,13 +323,54 @@ async function verifySelectedReply(t: TestContext, coverage: "complete" | "parti
     /not listed/,
   );
   assert.equal(posts, 0);
+  const receipt = `question-follow-up-${selected}.json`;
   if (coverage === "complete") {
-    await assert.rejects(followUpPilotQuestion(input), /another previously listed/i);
     await assert.rejects(
-      followUpPilotQuestion({ ...input, publicComments: publicThread([reply, other]) }),
-      /exactly one public reply/,
+      followUpPilotQuestion({
+        ...input,
+        publicComments: (id, offset) =>
+          posts
+            ? Promise.reject(new Error("Connection interrupted"))
+            : input.publicComments(id, offset),
+      }),
+      /Connection interrupted/,
     );
+    await assert.rejects(
+      followUpPilotQuestion({
+        ...input,
+        publicComments: publicThread([{ ...reply, id: other.id }]),
+      }),
+      /could not find the recorded reply/i,
+    );
+    visible.push(other);
+    await assert.rejects(followUpPilotQuestion(input), /another previously listed/i);
     ids = [primary];
+  } else {
+    // A retry can finish while the original HTTP response is still in flight.
+    let recoveredReceipt: string | undefined;
+    const sender = await followUpPilotQuestion({
+      ...input,
+      loginForReply: async (handle, id) => {
+        const session = await input.loginForReply(handle, id);
+        return {
+          ...session,
+          post: async (body) => {
+            const replyId = await session.post(body);
+            assert.deepEqual(await readdir(receipts), [receipt]);
+            await assert.rejects(
+              followUpPilotQuestion({ ...input, publicComments: publicThread([reply, other]) }),
+              /exactly one public reply/,
+            );
+            await followUpPilotQuestion(input);
+            recoveredReceipt = await readFile(join(receipts, receipt), "utf8");
+            ids = [];
+            return replyId;
+          },
+        };
+      },
+    });
+    assert.equal(sender.after.count, 2);
+    assert.equal(await readFile(join(receipts, receipt), "utf8"), recoveredReceipt);
   }
   const result = await followUpPilotQuestion(input);
   assert.deepEqual(
@@ -338,7 +379,6 @@ async function verifySelectedReply(t: TestContext, coverage: "complete" | "parti
   );
   assert.equal(result.before.state, coverage);
   assert.equal(result.after.state, coverage);
-  const receipt = `question-follow-up-${selected}.json`;
   assert.deepEqual(await readdir(receipts), [receipt]);
   if (coverage === "complete") {
     // Older verified receipts stored counts without coverage.

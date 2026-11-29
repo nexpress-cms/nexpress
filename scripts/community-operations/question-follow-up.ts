@@ -68,6 +68,30 @@ function observation(value: unknown) {
   return { ...counts, state: "complete" as const };
 }
 
+async function readReceipt(path: string) {
+  const contents = await readFile(path, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return undefined;
+  });
+  if (contents === undefined) return undefined;
+  const receipt: unknown = JSON.parse(contents);
+  receiptObject(receipt);
+  return receipt;
+}
+
+async function replaceReceipt(path: string, receipt: Record<string, unknown>) {
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, JSON.stringify(receipt, null, 2) + "\n", {
+      mode: 0o600,
+      flag: "wx",
+    });
+    await rename(temporary, path);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+
 async function readReservedReply(
   replyId: string | undefined,
   first: NpCommentListWire,
@@ -146,36 +170,27 @@ export async function followUpPilotQuestion(input: {
   const identity = { siteId, origin, buildId, questionId, href };
   const readPage = (offset: number) => input.publicComments(questionId, offset);
   let replies = await readPage(0);
-  const reservation = await readFile(resultPath, "utf8").catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") throw error;
-    return undefined;
-  });
-  let before: ReturnType<typeof questions>;
-  let memberId: string;
-  let replyId: string | undefined;
-  let verifiedAfter: ReturnType<typeof observation> | undefined;
-  if (reservation === undefined) {
+  // Only the submitting process writes the response. A late HTTP response must
+  // never replace a verified receipt published by a concurrent retry.
+  const responsePath = `${resultPath}.response`;
+  let response = await readReceipt(responsePath);
+  let prior = await readReceipt(resultPath);
+  if (prior === undefined) {
+    assert.ok(!response, "Missing the original reply reservation.");
     assert.equal(replies.totalDocs, 0, "The question already has a reply outside this follow-up.");
-    before = listedQuestion(await input.readReport(), href, !!selection);
+    const before = listedQuestion(await input.readReport(), href, !!selection);
     const session = await input.loginForReply(member, questionId);
-    memberId = session.memberId;
+    const pending = {
+      state: "pending",
+      ...identity,
+      memberId: session.memberId,
+      bodyMd: reply,
+      before,
+    };
     // The ordinary member endpoint has no idempotency key. Reserve before sending,
     // including when a response could be lost after its database commit.
     try {
-      await writeFile(
-        resultPath,
-        JSON.stringify({
-          state: "pending",
-          ...identity,
-          memberId,
-          bodyMd: reply,
-          before,
-        }) + "\n",
-        {
-          flag: "wx",
-          mode: 0o600,
-        },
-      );
+      await writeFile(resultPath, JSON.stringify(pending) + "\n", { flag: "wx", mode: 0o600 });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       throw new Error(
@@ -183,46 +198,64 @@ export async function followUpPilotQuestion(input: {
         { cause: error },
       );
     }
-    replyId = await session.post(reply);
+    const replyId = await session.post(reply);
+    assert.ok(typeof replyId === "string" && replyId, "Missing submitted reply ID.");
+    response = { ...pending, replyId };
+    await replaceReceipt(responsePath, response);
     replies = await readPage(0);
-  } else {
-    const prior: unknown = JSON.parse(reservation);
-    receiptObject(prior);
-    assert.ok(
-      prior.state === "pending" || prior.state === "verified",
-      "Missing the original reply reservation.",
-    );
-    for (const [field, expected] of Object.entries(identity)) assert.equal(prior[field], expected);
-    assert.ok(typeof prior.memberId === "string" && prior.memberId);
-    memberId = prior.memberId;
-    assert.ok(
-      (prior.bodyMd ?? (primary ? sampleReply : undefined)) === reply,
-      "The reply differs from the reservation.",
-    );
-    const saved = observation(prior.before);
-    assert.ok(
-      selection || saved.state === "complete",
-      "Select the sampled question explicitly to verify its reply.",
-    );
-    receiptObject(prior.before);
-    const hrefs =
-      prior.before.hrefs ??
-      (primary && saved.state === "complete" && saved.count === 1 ? [href] : undefined);
-    assert.ok(
-      Array.isArray(hrefs) &&
-        hrefs.every((item: unknown) => typeof item === "string") &&
-        hrefs.includes(href) &&
-        new Set(hrefs).size === hrefs.length &&
-        hrefs.length <= saved.count,
-      "Invalid question reservation.",
-    );
-    before = { ...saved, hrefs };
+    prior = await readReceipt(resultPath);
+  }
+  assert.ok(prior, "Missing the original reply reservation.");
+  let replyId: string | undefined;
+  if (response) {
+    const { replyId: submittedId, ...reserved } = response;
+    assert.ok(typeof submittedId === "string" && submittedId, "Missing submitted reply ID.");
     if (prior.state === "verified") {
-      assert.ok(typeof prior.replyId === "string" && prior.replyId, "Missing verified reply ID.");
-      replyId = prior.replyId;
-      verifiedAfter = observation(prior.after);
-      assert.ok(Date.parse(verifiedAfter.asOf) >= Date.parse(before.asOf));
+      assert.equal(
+        prior.replyId,
+        submittedId,
+        "The verified reply differs from the POST response.",
+      );
+    } else {
+      assert.deepEqual(reserved, prior, "The POST response differs from the reservation.");
     }
+    replyId = submittedId;
+  }
+  assert.ok(
+    prior.state === "pending" || prior.state === "verified",
+    "Missing the original reply reservation.",
+  );
+  for (const [field, expected] of Object.entries(identity)) assert.equal(prior[field], expected);
+  assert.ok(typeof prior.memberId === "string" && prior.memberId);
+  const memberId = prior.memberId;
+  assert.ok(
+    (prior.bodyMd ?? (primary ? sampleReply : undefined)) === reply,
+    "The reply differs from the reservation.",
+  );
+  const saved = observation(prior.before);
+  assert.ok(
+    selection || saved.state === "complete",
+    "Select the sampled question explicitly to verify its reply.",
+  );
+  receiptObject(prior.before);
+  const hrefs =
+    prior.before.hrefs ??
+    (primary && saved.state === "complete" && saved.count === 1 ? [href] : undefined);
+  assert.ok(
+    Array.isArray(hrefs) &&
+      hrefs.every((item: unknown) => typeof item === "string") &&
+      hrefs.includes(href) &&
+      new Set(hrefs).size === hrefs.length &&
+      hrefs.length <= saved.count,
+    "Invalid question reservation.",
+  );
+  const before = { ...saved, hrefs };
+  let verifiedAfter: ReturnType<typeof observation> | undefined;
+  if (prior.state === "verified") {
+    assert.ok(typeof prior.replyId === "string" && prior.replyId, "Missing verified reply ID.");
+    replyId = prior.replyId;
+    verifiedAfter = observation(prior.after);
+    assert.ok(Date.parse(verifiedAfter.asOf) >= Date.parse(before.asOf));
   }
   const comment = await readReservedReply(replyId, replies, readPage);
   assert.ok(
@@ -262,13 +295,7 @@ export async function followUpPilotQuestion(input: {
     before,
     after,
   };
-  if (verifiedAfter) return result;
-  const temporary = `${resultPath}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(temporary, JSON.stringify(result, null, 2) + "\n", { mode: 0o600, flag: "wx" });
-    await rename(temporary, resultPath);
-  } finally {
-    await rm(temporary, { force: true });
-  }
+  if (!verifiedAfter) await replaceReceipt(resultPath, result);
+  if (response) await rm(responsePath, { force: true });
   return result;
 }
