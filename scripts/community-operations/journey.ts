@@ -18,6 +18,7 @@ import {
   npRequireCommentWireRow,
   npRequireReportWireRow,
 } from "@nexpress/core/community-contract";
+import { npRequireMemberSelf } from "@nexpress/core/auth-contract";
 import { npCreateEmptyRichTextContent } from "@nexpress/core/fields";
 import { getSiteById } from "@nexpress/core/sites";
 import { and, asc, count, eq, inArray, sql } from "drizzle-orm";
@@ -27,6 +28,7 @@ import {
   communityPilotUnchangedLog,
   communityPilotWindowMs,
 } from "../../src/lib/community-operations-moderation-schedule.js";
+import { followUpPilotQuestion } from "./question-follow-up.js";
 import { readPilotDailyReport } from "./daily-report.js";
 
 const [phase, directory] = process.argv.slice(2);
@@ -37,10 +39,10 @@ if (
   !password ||
   !configuredOrigin ||
   !communityPilot ||
-  !["record", "finish"].includes(phase)
+  !["record", "finish", "answer"].includes(phase)
 ) {
   throw new Error(
-    "Use the configured isolated pilot with record or finish and a receipt directory.",
+    "Use the configured isolated pilot with record, finish or answer and a receipt directory.",
   );
 }
 const origin = configuredOrigin;
@@ -273,6 +275,36 @@ try {
       windowStartedAt,
     });
     console.log("One report and five original comment observations recorded.");
+  } else if (phase === "answer") {
+    const saved = await readReceipt("recorded.json");
+    assert.deepEqual([saved.siteId, saved.origin, saved.buildId], [siteId, origin, buildId]);
+    const questionId = uuid(saved.unansweredQuestionId);
+    const commentsPath = `/api/collections/forum-posts/${questionId}/comments`;
+    const requester = await login("requester", false);
+    const result = await followUpPilotQuestion({
+      receipts,
+      siteId,
+      origin,
+      buildId,
+      questionId,
+      handoff: await readReceipt("operations-handoff.json"),
+      readReport: () => readPilotDailyReport(siteId, origin, (path) => request(path, requester)),
+      openThread: (href) => request(href),
+      publicComments: async () => npRequireCommentListWire(await readData(commentsPath)),
+      loginForReply: async (handle) => {
+        const session = await login(handle, true);
+        const self = npRequireMemberSelf((await readData("/api/members/me", session)).member);
+        assert.equal(self.handle, handle);
+        return {
+          memberId: self.id,
+          post: async (bodyMd) =>
+            npRequireCommentWireRow(
+              await readData(commentsPath, session, { bodyMd, parentId: null }),
+            ).id,
+        };
+      },
+    });
+    console.log(`Verified public reply ${result.replyId}. Unanswered questions: 1 → 0.`);
   } else {
     const saved = await readReceipt("recorded.json");
     assert.deepEqual([saved.siteId, saved.origin, saved.buildId], [siteId, origin, buildId]);
@@ -482,7 +514,7 @@ try {
       dailyReport,
       nextAction:
         dailyReport.state === "available"
-          ? "Review the two verified decisions in Agent Studio. Follow the daily report links and check sources with incomplete coverage."
+          ? "Review the two verified decisions in Agent Studio. If the complete questions card has only the pilot question, run journey.ts answer with this receipt directory. Follow the report links to check sources with incomplete coverage."
           : "Review the two verified decisions in Agent Studio. Open the daily report path with a staff session to check remaining work.",
       reports: reports.length,
       reportEventId: reportEvidence.eventId,

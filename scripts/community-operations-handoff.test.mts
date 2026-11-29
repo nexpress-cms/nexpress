@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { followUpPilotQuestion } from "./community-operations/question-follow-up.js";
 import { adoptPilotBoards, pilotBuildBoardIds } from "./community-operations/pilot-boards.js";
-import { readPilotDailyReport } from "./community-operations/daily-report.js";
+import {
+  parsePilotDailyReport,
+  readPilotDailyReport,
+} from "./community-operations/daily-report.js";
 
 const path = "/api/admin/ops/community-daily-report";
 const origin = "http://127.0.0.1:3200";
@@ -109,5 +116,87 @@ test("adopts the built board identities in pilot order and reports conflicting o
       }
       return true;
     },
+  );
+});
+
+test("only the handed-off question can reserve a reply, even across an ambiguous submission and retry", async (t) => {
+  const receipts = await mkdtemp(join(tmpdir(), "np-pilot-reply-"));
+  t.after(() => rm(receipts, { recursive: true, force: true }));
+  const siteId = "default",
+    buildId = "build",
+    questionId = "00000000-0000-4000-8000-000000000042";
+  const href = `/boards/questions/${questionId}`;
+  function observation(state: string, link = href) {
+    return parsePilotDailyReport(
+      {
+        ...report,
+        cards: [
+          { ...report.cards[0], state, count: 1, items: [{ href: link, label: "Question" }] },
+          report.cards[1],
+        ],
+      },
+      siteId,
+      origin,
+    );
+  }
+  const handoff = {
+    schemaVersion: "np.community-operations-pilot.v1",
+    scope: "isolated-community-pilot",
+    siteId,
+    origin,
+    buildId,
+    unansweredQuestionId: questionId,
+    dailyReport: observation("complete"),
+  };
+  let live = observation("partial"),
+    posts = 0;
+  const input = {
+    receipts,
+    siteId,
+    origin,
+    buildId,
+    questionId,
+    handoff,
+    readReport: async () => live,
+    openThread: async (link: string) => {
+      assert.equal(link, href);
+      return new Response();
+    },
+    publicComments: async () => ({
+      comments: [],
+      totalDocs: 0,
+      limit: 20,
+      offset: 0,
+      hasNextPage: false,
+      hasPrevPage: false,
+    }),
+    loginForReply: async () => ({
+      memberId: "fixture-member",
+      post: async () => {
+        posts++;
+        throw new Error("Response lost");
+      },
+    }),
+  };
+  await assert.rejects(followUpPilotQuestion(input), /must be complete/);
+  live = observation("complete", "/boards/questions/other");
+  await assert.rejects(followUpPilotQuestion(input), /only unanswered item/);
+  assert.equal(posts, 0);
+  live = observation("complete");
+  const results = await Promise.allSettled([
+    followUpPilotQuestion(input),
+    followUpPilotQuestion(input),
+  ]);
+  const errors = results.map((result) => {
+    assert.ok(result.status === "rejected");
+    return String(result.reason);
+  });
+  assert.ok(errors.some((message) => message.includes("Response lost")));
+  assert.ok(errors.some((message) => message.includes("already reserved")));
+  await assert.rejects(followUpPilotQuestion(input), /already reserved/);
+  assert.equal(posts, 1);
+  assert.equal(
+    JSON.parse(await readFile(join(receipts, "question-follow-up.json"), "utf8")).state,
+    "pending",
   );
 });
