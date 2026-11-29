@@ -328,8 +328,13 @@ try {
         };
       },
     });
+    const counts = [result.before, result.after].map((observed) =>
+      observed.state === "partial"
+        ? `${observed.count} (${observed.description.replace(/\.$/u, "")})`
+        : String(observed.count),
+    );
     console.log(
-      `Verified public reply ${result.replyId}. Unanswered questions: ${result.before.count} → ${result.after.count}.`,
+      `Verified public reply ${result.replyId}. Unanswered questions: ${counts.join(" → ")}.`,
     );
   } else {
     const saved = await readReceipt("recorded.json");

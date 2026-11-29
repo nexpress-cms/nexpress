@@ -198,7 +198,7 @@ in the recording step above, then run `finish` as usual.
 
 On the recorded site, sign in as a site administrator, open `/admin/ops`,
 and select **View report JSON**. Refresh the report to see questions posted
-since the original handoff. From the complete **questions** card, copy the chosen
+since the original handoff. From the **questions** card, copy the chosen
 `items[].href` into `question_path` and save your reply as a UTF-8 Markdown
 file. Use the original receipt directory.
 
@@ -207,18 +207,23 @@ pnpm exec tsx scripts/community-operations/journey.ts answer "$pilot_receipts" "
 ```
 
 The command opens the selected thread and checks that the same question
-is listed in a fresh, complete report. It posts your text with the existing
+is listed in a fresh report. It posts your text with the existing
 `member-one` account. One final line ending in the file is optional. The
-command checks the public reply and verifies that the unanswered count
-fell by one, the selected question disappeared, and the other previously
-listed questions remain. The report previews up to three links. Choosing a
+command checks the public reply and verifies that the selected question has
+left the preview. When both reports are complete, it also checks that the
+unanswered count fell by one and the other previously listed questions remain.
+
+With more than 50 public questions, the report counts unanswered threads
+among the newest 50. An operator can select any question in its preview
+of up to three links. The command and receipt identify the scope of each
+sampled count before and after posting. As new threads enter the sample,
+the count can stay the same or increase even after a verified reply. Choosing a
 new question leaves the original handoff intact. An explicit selection also
 works if the report was unavailable at handoff and has since recovered.
 
 On the original single-question fixture, `answer "$pilot_receipts"` still
-uses the sample database reply when the recorded question is the sole
-unanswered item. A handoff with multiple questions requires an explicit
-selection and reply file.
+uses the sample database reply when both the handoff and current report are
+complete and list the recorded question as the sole unanswered item.
 
 Use the same private receipt directory, question path and reply text on
 retry. The primary question keeps `question-follow-up.json`. Other
