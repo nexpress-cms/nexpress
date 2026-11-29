@@ -43,6 +43,19 @@ function card(value: unknown, origin: string) {
   };
 }
 
+export function parsePilotDailyReport(data: unknown, siteId: string, origin: string) {
+  object(data);
+  const { schemaVersion, asOf } = data;
+  assert.equal(schemaVersion, "np.community-daily-ops.v1");
+  assert.equal(data.siteId, siteId);
+  assert.ok(typeof asOf === "string" && Number.isFinite(Date.parse(asOf)));
+  assert.ok(Array.isArray(data.cards));
+  const cards = data.cards.map((entry: unknown) => card(entry, origin));
+  const ids = new Set(cards.map(({ id }) => id));
+  assert.ok(ids.has("questions") && ids.has("jobs") && ids.size === cards.length);
+  return { state: "available", path, schemaVersion, siteId, asOf, cards } as const;
+}
+
 export async function readPilotDailyReport(
   siteId: string,
   origin: string,
@@ -54,16 +67,7 @@ export async function readPilotDailyReport(
     const response = await get(path);
     if (!response.ok) return { ...unavailable, httpStatus: response.status };
     const data: unknown = await response.json();
-    object(data);
-    const { schemaVersion, asOf } = data;
-    assert.equal(schemaVersion, "np.community-daily-ops.v1");
-    assert.equal(data.siteId, siteId);
-    assert.ok(typeof asOf === "string" && Number.isFinite(Date.parse(asOf)));
-    assert.ok(Array.isArray(data.cards));
-    const cards = data.cards.map((entry: unknown) => card(entry, origin));
-    const ids = new Set(cards.map(({ id }) => id));
-    assert.ok(ids.has("questions") && ids.has("jobs") && ids.size === cards.length);
-    return { state: "available", path, schemaVersion, siteId, asOf, cards } as const;
+    return parsePilotDailyReport(data, siteId, origin);
   } catch {
     return unavailable;
   }

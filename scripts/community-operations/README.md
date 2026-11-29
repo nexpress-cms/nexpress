@@ -50,7 +50,7 @@ cp "$pilot_sources/host.ts" src/lib/community-operations-host.ts
 cp "$pilot_sources/moderation-schedule.ts" src/lib/community-operations-moderation-schedule.ts
 cp "$pilot_sources/bootstrap.ts" src/lib/bootstrap.ts
 cp "$pilot_sources/prepare.ts" "$pilot_sources/journey.ts" "$pilot_sources/daily-report.ts" \
-  "$pilot_sources/pilot-boards.ts" scripts/community-operations/
+  "$pilot_sources/pilot-boards.ts" "$pilot_sources/question-follow-up.ts" scripts/community-operations/
 ```
 
 Export the pilot activation and synthetic requester ID. Keep the same
@@ -189,3 +189,26 @@ the verified moderation evidence. Open `dailyReport.path` to retry the read.
 Once `finish` creates a plan, its requester session must
 remain live through execution. If that session is lost, use a fresh isolated
 fixture for a full rerun.
+
+## Answer the outstanding question
+
+After `finish`, a second operator can follow the one unanswered question from
+the handoff on the same deployment. Use the original private receipt directory.
+
+```sh
+pnpm exec tsx scripts/community-operations/journey.ts answer "$pilot_receipts"
+```
+
+The command opens the public question from the report and checks a fresh
+staff report before posting a top-level reply through the existing
+`member-one` session flow. It verifies the reply through the anonymous
+comments endpoint and reads the staff report again. A complete questions
+card must go from one to zero. The original handoff keeps its observations;
+`question-follow-up.json` records the question, member, public reply ID and
+both report observations.
+
+Rerun the same command to verify the recorded reply. The private receipt
+reserves one submission before the HTTP request. If the process loses the
+response, a rerun can recover the matching public reply. If that reply is
+still absent, inspect the thread and the pending receipt before taking any
+further action.
