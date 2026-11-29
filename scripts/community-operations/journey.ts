@@ -14,6 +14,7 @@ import {
   type NpAgentIncidentResponseCapabilityV1,
 } from "@nexpress/core/agent-contract";
 import {
+  npRequireCommentCreateRequest,
   npRequireCommentListWire,
   npRequireCommentWireRow,
   npRequireReportWireRow,
@@ -31,7 +32,7 @@ import {
 import { followUpPilotQuestion } from "./question-follow-up.js";
 import { readPilotDailyReport } from "./daily-report.js";
 
-const [phase, directory] = process.argv.slice(2);
+const [phase, directory, ...args] = process.argv.slice(2);
 const password = process.env.NP_COMMUNITY_PILOT_PASSWORD;
 const configuredOrigin = process.env.SITE_URL;
 if (
@@ -39,10 +40,13 @@ if (
   !password ||
   !configuredOrigin ||
   !communityPilot ||
-  !["record", "finish", "answer"].includes(phase)
+  !["record", "finish", "answer"].includes(phase) ||
+  (args.length > 0 &&
+    !(phase === "record" && args.length === 1 && args[0] === "--two-questions") &&
+    !(phase === "answer" && args.length === 2))
 ) {
   throw new Error(
-    "Use the configured isolated pilot with record, finish or answer and a receipt directory.",
+    "Use the configured pilot with record <directory> [--two-questions], finish <directory>, or answer <directory> [<question-path> <reply-file>].",
   );
 }
 const origin = configuredOrigin;
@@ -233,6 +237,14 @@ try {
       body,
       audience: "public",
     });
+    if (args[0] === "--two-questions") {
+      await readData("/api/collections/forum-posts", authors[1], {
+        board: board.id,
+        title: "로컬 개발 서버는 어떤 명령으로 시작하나요?",
+        body,
+        audience: "public",
+      });
+    }
     const commentsPath = `/api/collections/forum-posts/${postId}/comments`;
     // Each observation must belong to the same real detector window.
     const remaining = communityPilotWindowMs - (Date.now() % communityPilotWindowMs);
@@ -278,20 +290,32 @@ try {
   } else if (phase === "answer") {
     const saved = await readReceipt("recorded.json");
     assert.deepEqual([saved.siteId, saved.origin, saved.buildId], [siteId, origin, buildId]);
-    const questionId = uuid(saved.unansweredQuestionId);
-    const commentsPath = `/api/collections/forum-posts/${questionId}/comments`;
+    const recordedQuestionId = uuid(saved.unansweredQuestionId);
+    let selection;
+    if (args.length) {
+      const [href, file] = args;
+      const prefix = "/boards/questions/";
+      assert.ok(href.startsWith(prefix), "Select a question path from the handoff.");
+      const selectedId = uuid(href.slice(prefix.length));
+      const { bodyMd } = npRequireCommentCreateRequest({
+        bodyMd: (await readFile(file, "utf8")).replace(/\r?\n$/u, ""),
+      });
+      selection = { questionId: selectedId, bodyMd };
+    }
+    const commentsPath = (id: string) => `/api/collections/forum-posts/${id}/comments`;
     const requester = await login("requester", false);
     const result = await followUpPilotQuestion({
       receipts,
       siteId,
       origin,
       buildId,
-      questionId,
+      recordedQuestionId,
+      selection,
       handoff: await readReceipt("operations-handoff.json"),
       readReport: () => readPilotDailyReport(siteId, origin, (path) => request(path, requester)),
       openThread: (href) => request(href),
-      publicComments: async () => npRequireCommentListWire(await readData(commentsPath)),
-      loginForReply: async (handle) => {
+      publicComments: async (id) => npRequireCommentListWire(await readData(commentsPath(id))),
+      loginForReply: async (handle, id) => {
         const session = await login(handle, true);
         const self = npRequireMemberSelf((await readData("/api/members/me", session)).member);
         assert.equal(self.handle, handle);
@@ -299,12 +323,14 @@ try {
           memberId: self.id,
           post: async (bodyMd) =>
             npRequireCommentWireRow(
-              await readData(commentsPath, session, { bodyMd, parentId: null }),
+              await readData(commentsPath(id), session, { bodyMd, parentId: null }),
             ).id,
         };
       },
     });
-    console.log(`Verified public reply ${result.replyId}. Unanswered questions: 1 → 0.`);
+    console.log(
+      `Verified public reply ${result.replyId}. Unanswered questions: ${result.before.count} → ${result.after.count}.`,
+    );
   } else {
     const saved = await readReceipt("recorded.json");
     assert.deepEqual([saved.siteId, saved.origin, saved.buildId], [siteId, origin, buildId]);
@@ -514,7 +540,7 @@ try {
       dailyReport,
       nextAction:
         dailyReport.state === "available"
-          ? "Review the two verified decisions in Agent Studio. If the complete questions card has only the pilot question, run journey.ts answer with this receipt directory. Follow the report links to check sources with incomplete coverage."
+          ? "Review the two verified decisions in Agent Studio. To answer one listed question, run journey.ts answer with this receipt directory, its question path and a reply file. Follow the report links to check sources with incomplete coverage."
           : "Review the two verified decisions in Agent Studio. Open the daily report path with a staff session to check remaining work.",
       reports: reports.length,
       reportEventId: reportEvidence.eventId,

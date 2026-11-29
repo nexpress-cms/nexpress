@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -155,7 +155,7 @@ test("only the handed-off question can reserve a reply, even across an ambiguous
     siteId,
     origin,
     buildId,
-    questionId,
+    recordedQuestionId: questionId,
     handoff,
     readReport: async () => live,
     openThread: async (link: string) => {
@@ -199,4 +199,123 @@ test("only the handed-off question can reserve a reply, even across an ambiguous
     JSON.parse(await readFile(join(receipts, "question-follow-up.json"), "utf8")).state,
     "pending",
   );
+});
+
+test("an operator's selected reply preserves the other unanswered item and replays its original result", async (t) => {
+  const receipts = await mkdtemp(join(tmpdir(), "np-pilot-selection-"));
+  t.after(() => rm(receipts, { recursive: true, force: true }));
+  const primary = "00000000-0000-4000-8000-000000000001";
+  const selected = "00000000-0000-4000-8000-000000000002";
+  const href = (id: string) => `/boards/questions/${id}`;
+  function observe(ids: string[]) {
+    return parsePilotDailyReport(
+      {
+        ...report,
+        cards: [
+          {
+            ...report.cards[0],
+            state: "complete",
+            count: ids.length,
+            items: ids.map((id) => ({ href: href(id), label: id })),
+          },
+          report.cards[1],
+        ],
+      },
+      "default",
+      origin,
+    );
+  }
+  const bodyMd = "First step.\n\nSecond step.";
+  const handoff = {
+    schemaVersion: "np.community-operations-pilot.v1",
+    scope: "isolated-community-pilot",
+    siteId: "default",
+    origin,
+    buildId: "build",
+    unansweredQuestionId: primary,
+    dailyReport: observe([primary, selected]),
+  };
+  const reply = {
+    id: "reply",
+    targetType: "forum-posts",
+    targetId: selected,
+    parentId: null,
+    memberId: "member-id",
+    bodyMd,
+    bodyHtml: "<p>First step.</p><p>Second step.</p>",
+    status: "visible" as const,
+    hiddenByUserId: null,
+    hiddenByMemberId: null,
+    hiddenReason: null,
+    editedAt: null,
+    siteId: "default",
+    createdAt: report.asOf,
+    author: { handle: "member-one", displayName: "Pilot member", avatarUrl: null },
+    reactions: { counts: {}, mine: [] },
+  };
+  let ids = [primary];
+  let posts = 0;
+  const input = {
+    receipts,
+    siteId: "default",
+    origin,
+    buildId: "build",
+    recordedQuestionId: primary,
+    handoff,
+    selection: { questionId: selected, bodyMd },
+    readReport: async () => observe(ids),
+    openThread: async (link: string) => {
+      assert.equal(link, href(selected));
+      return new Response();
+    },
+    publicComments: async (id: string) => {
+      assert.equal(id, selected);
+      return {
+        comments: posts ? [reply] : [],
+        totalDocs: posts,
+        limit: 20,
+        offset: 0,
+        hasNextPage: false,
+        hasPrevPage: false,
+      };
+    },
+    loginForReply: async (handle: string, id: string) => {
+      assert.equal(handle, reply.author.handle);
+      assert.equal(id, selected);
+      return {
+        memberId: reply.memberId,
+        post: async (body: string) => {
+          assert.equal(body, bodyMd);
+          posts++;
+          ids = ["unrelated"];
+          return reply.id;
+        },
+      };
+    },
+  };
+  await assert.rejects(
+    followUpPilotQuestion({ ...input, selection: undefined }),
+    /only unanswered/,
+  );
+  await assert.rejects(followUpPilotQuestion(input), /not listed/);
+  assert.deepEqual(await readdir(receipts), []);
+  ids = [primary, selected];
+  await assert.rejects(followUpPilotQuestion(input), /another previously listed/i);
+  ids = [primary];
+  const result = await followUpPilotQuestion(input);
+  assert.deepEqual(
+    [result.questionId, result.replyId, result.before.count, result.after.count],
+    [selected, reply.id, 2, 1],
+  );
+  assert.deepEqual(await readdir(receipts), [`question-follow-up-${selected}.json`]);
+  ids = []; // The remaining question was answered after the successful verification.
+  assert.deepEqual(await followUpPilotQuestion(input), result);
+  await assert.rejects(
+    followUpPilotQuestion({
+      ...input,
+      selection: { questionId: selected, bodyMd: "different" },
+    }),
+    /differs from the reservation/,
+  );
+  assert.equal(posts, 1);
 });

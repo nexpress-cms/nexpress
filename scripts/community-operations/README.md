@@ -190,25 +190,38 @@ Once `finish` creates a plan, its requester session must
 remain live through execution. If that session is lost, use a fresh isolated
 fixture for a full rerun.
 
-## Answer the outstanding question
+## Answer a question from the handoff
 
-After `finish`, a second operator can follow the one unanswered question from
-the handoff on the same deployment. Use the original private receipt directory.
+The default `record` creates one unanswered question. To exercise selection
+in a fresh pilot, run `journey.ts record "$pilot_receipts" --two-questions`
+in the recording step above, then run `finish` as usual.
+
+Choose a question from the **questions** card in
+`operations-handoff.json`. Copy its exact `items[].href` and save your reply
+as a UTF-8 Markdown file. For example, with `question_path` set to the chosen
+`/boards/questions/<uuid>` path, run the following command.
 
 ```sh
-pnpm exec tsx scripts/community-operations/journey.ts answer "$pilot_receipts"
+pnpm exec tsx scripts/community-operations/journey.ts answer "$pilot_receipts" "$question_path" ./reply.md
 ```
 
-The command opens the public question from the report and checks a fresh
-staff report before posting a top-level reply through the existing
-`member-one` session flow. It verifies the reply through the anonymous
-comments endpoint and reads the staff report again. A complete questions
-card must go from one to zero. The original handoff keeps its observations;
-`question-follow-up.json` records the question, member, public reply ID and
-both report observations.
+The command opens the selected thread and checks that the same question
+is listed in a fresh, complete report. It posts your text with the existing
+`member-one` account. One final line ending in the file is optional. The
+command checks the public reply and verifies that the unanswered count
+fell by one, the selected question disappeared, and the other previously
+listed questions remain. The report previews up to three links.
 
-Rerun the same command to verify the recorded reply. The private receipt
-reserves one submission before the HTTP request. If the process loses the
-response, a rerun can recover the matching public reply. If that reply is
-still absent, inspect the thread and the pending receipt before taking any
-further action.
+On the original single-question fixture, `answer "$pilot_receipts"` still
+uses the sample database reply when the recorded question is the sole
+unanswered item. A handoff with multiple questions requires an explicit
+selection and reply file.
+
+Use the same private receipt directory, question path and reply text on
+retry. The primary question keeps `question-follow-up.json`. Other
+questions use `question-follow-up-<uuid>.json`. Each file reserves one
+submission before the HTTP request and records the member, reply, and
+before/after report observations. A retry can recover a matching public
+reply after a lost response. If a reserved reply is still absent, inspect
+the thread and pending receipt. A verified replay retains its recorded
+counts even if other questions have since been answered.
