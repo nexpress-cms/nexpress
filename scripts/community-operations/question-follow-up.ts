@@ -68,6 +68,33 @@ function observation(value: unknown) {
   return { ...counts, state: "complete" as const };
 }
 
+async function readReservedReply(
+  replyId: string | undefined,
+  first: NpCommentListWire,
+  readPage: (offset: number) => Promise<NpCommentListWire>,
+) {
+  if (replyId === undefined) {
+    // A lost POST response leaves no ID to distinguish multiple public replies.
+    assert.ok(
+      first.totalDocs === 1 && first.comments.length === 1,
+      "A reply was already reserved. Expected exactly one public reply to recover it.",
+    );
+    return first.comments[0];
+  }
+  let page = first;
+  for (;;) {
+    const reply = page.comments.find((comment) => comment.id === replyId);
+    if (reply) return reply;
+    const next = page.offset + page.comments.length;
+    // Later comments can extend the thread while it is being read.
+    if (!page.hasNextPage || page.comments.length === 0 || next >= first.totalDocs) {
+      throw new Error("Could not find the recorded reply on the public thread.");
+    }
+    page = await readPage(next);
+    assert.equal(page.offset, next, "Unexpected public comment page.");
+  }
+}
+
 export async function followUpPilotQuestion(input: {
   receipts: string;
   siteId: string;
@@ -78,7 +105,7 @@ export async function followUpPilotQuestion(input: {
   handoff: Record<string, unknown>;
   readReport: () => Promise<Report>;
   openThread: (href: string) => Promise<Response>;
-  publicComments: (questionId: string) => Promise<NpCommentListWire>;
+  publicComments: (questionId: string, offset: number) => Promise<NpCommentListWire>;
   loginForReply: (
     handle: string,
     questionId: string,
@@ -117,12 +144,18 @@ export async function followUpPilotQuestion(input: {
     : `question-follow-up-${encodeURIComponent(questionId)}.json`;
   const resultPath = join(input.receipts, name);
   const identity = { siteId, origin, buildId, questionId, href };
-  const replies = await input.publicComments(questionId);
+  const readPage = (offset: number) => input.publicComments(questionId, offset);
+  let replies = await readPage(0);
+  const reservation = await readFile(resultPath, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return undefined;
+  });
   let before: ReturnType<typeof questions>;
   let memberId: string;
-  let postedId: string | undefined;
+  let replyId: string | undefined;
   let verifiedAfter: ReturnType<typeof observation> | undefined;
-  if (replies.totalDocs === 0) {
+  if (reservation === undefined) {
+    assert.equal(replies.totalDocs, 0, "The question already has a reply outside this follow-up.");
     before = listedQuestion(await input.readReport(), href, !!selection);
     const session = await input.loginForReply(member, questionId);
     memberId = session.memberId;
@@ -150,15 +183,9 @@ export async function followUpPilotQuestion(input: {
         { cause: error },
       );
     }
-    postedId = await session.post(reply);
+    replyId = await session.post(reply);
+    replies = await readPage(0);
   } else {
-    const reservation = await readFile(resultPath, "utf8").catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT")
-        throw new Error("The question already has a reply outside this follow-up.", {
-          cause: error,
-        });
-      throw error;
-    });
     const prior: unknown = JSON.parse(reservation);
     receiptObject(prior);
     assert.ok(
@@ -191,21 +218,13 @@ export async function followUpPilotQuestion(input: {
     );
     before = { ...saved, hrefs };
     if (prior.state === "verified") {
-      assert.equal(
-        prior.replyId,
-        replies.comments[0]?.id,
-        "The previously verified reply has changed.",
-      );
+      assert.ok(typeof prior.replyId === "string" && prior.replyId, "Missing verified reply ID.");
+      replyId = prior.replyId;
       verifiedAfter = observation(prior.after);
       assert.ok(Date.parse(verifiedAfter.asOf) >= Date.parse(before.asOf));
     }
   }
-  const visible = postedId === undefined ? replies : await input.publicComments(questionId);
-  const [comment] = visible.comments;
-  assert.ok(
-    visible.totalDocs === 1 && visible.comments.length === 1 && comment,
-    "Expected exactly one public reply.",
-  );
+  const comment = await readReservedReply(replyId, replies, readPage);
   assert.ok(
     comment.status === "visible" &&
       comment.siteId === siteId &&
@@ -217,7 +236,6 @@ export async function followUpPilotQuestion(input: {
       comment.bodyMd === reply,
     "The public reply does not match the pilot member and answer.",
   );
-  if (postedId !== undefined) assert.equal(comment.id, postedId);
   const { hrefs: currentHrefs, ...current } = questions(await input.readReport());
   assert.ok(!currentHrefs.includes(href), "The selected question is still listed as unanswered.");
   assert.ok(

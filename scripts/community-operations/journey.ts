@@ -314,7 +314,10 @@ try {
       handoff: await readReceipt("operations-handoff.json"),
       readReport: () => readPilotDailyReport(siteId, origin, (path) => request(path, requester)),
       openThread: (href) => request(href),
-      publicComments: async (id) => npRequireCommentListWire(await readData(commentsPath(id))),
+      publicComments: async (id, offset) =>
+        npRequireCommentListWire(
+          await readData(`${commentsPath(id)}?order=oldest&offset=${offset}`),
+        ),
       loginForReply: async (handle, id) => {
         const session = await login(handle, true);
         const self = npRequireMemberSelf((await readData("/api/members/me", session)).member);
