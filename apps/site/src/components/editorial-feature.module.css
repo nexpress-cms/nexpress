@@ -1,0 +1,117 @@
+.section {
+  border-top: 1px solid var(--line);
+  background: var(--paper);
+}
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 0.86fr) minmax(0, 1.14fr);
+  align-items: center;
+  gap: clamp(2rem, 5vw, 5.25rem);
+}
+.layout h2 {
+  text-wrap: balance;
+}
+.links {
+  display: grid;
+  justify-items: start;
+  gap: 0.65rem;
+  margin-top: 1.4rem;
+}
+.links a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.sheet,
+.schedule {
+  overflow: hidden;
+  border: 1px solid #bdcbdc;
+  border-radius: 0.7rem;
+  background: var(--white);
+}
+.sheetHead,
+.result {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.65rem 0.95rem;
+  font-size: 0.86rem;
+}
+.sheetHead {
+  border-bottom: 1px solid #d4dee9;
+  background: #ecf2f8;
+  color: #334d6d;
+}
+.sheetHead svg,
+.result svg {
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+}
+.fieldList {
+  padding: 0.35rem 0.95rem;
+}
+.fieldList > div {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.2rem 0.75rem;
+  padding-block: 0.6rem;
+  font-size: 0.95rem;
+}
+.fieldList > div + div,
+.dates li + li {
+  border-top: 1px solid #e1e7ef;
+}
+.fieldList dt,
+.fieldList del {
+  color: var(--muted);
+}
+.fieldList dd {
+  font-weight: 600;
+}
+.fieldList strong {
+  color: var(--link);
+}
+.result {
+  border-top: 1px solid #d8e7df;
+  background: #edf6f0;
+  color: #27533d;
+  font-weight: 600;
+  line-height: 1.45;
+}
+.dates {
+  padding: 0 0.95rem;
+  margin: 0;
+  list-style: none;
+}
+.dates li {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  padding-block: 0.55rem;
+  font-weight: 650;
+}
+.dates time {
+  display: grid;
+  justify-items: center;
+  min-width: 3rem;
+  border-inline-end: 1px solid #d4dee9;
+  padding-inline-end: 0.7rem;
+  color: var(--link);
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+.dates time span {
+  font-size: 0.73rem;
+  text-transform: uppercase;
+}
+.dates time b {
+  font-size: 1.2rem;
+}
+@media (max-width: 60rem) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

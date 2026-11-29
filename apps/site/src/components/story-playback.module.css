@@ -1,0 +1,295 @@
+.player {
+  container-type: inline-size;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 1px solid #bbc8d8;
+  border-radius: 1rem;
+  overflow: hidden;
+  background: var(--white);
+  color: var(--ink);
+  box-shadow: 0 1.6rem 3.8rem -2.6rem #17365c80;
+}
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 3.2rem;
+  padding: 0.38rem 0.65rem 0.38rem 1.15rem;
+  background: #172333;
+  color: white;
+}
+.toolbar > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.48rem;
+}
+.toolbar > span {
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+.toolbar svg {
+  width: 1rem;
+  height: 1rem;
+}
+.toolbar > span svg {
+  color: #a3c8ff;
+}
+.toolbar button {
+  display: grid;
+  place-items: center;
+  width: 2.4rem;
+  height: 2.4rem;
+  border: 1px solid #516174;
+  border-radius: 0.5rem;
+  background: #263546;
+  color: white;
+  cursor: pointer;
+}
+.toolbar button:hover {
+  background: #394a60;
+}
+.toolbar button:focus-visible {
+  outline-color: #a3c8ff;
+  outline-offset: 1px;
+}
+.viewport {
+  display: grid;
+  background:
+    radial-gradient(circle, #bdcde0 0.8px, transparent 1px) 0 0 / 15px 15px,
+    #f0f4f8;
+}
+.frame {
+  grid-area: 1 / 1;
+  min-width: 0;
+  visibility: hidden;
+}
+.player:has(input[value="0"]:checked) [data-frame="0"],
+.player:has(input[value="1"]:checked) [data-frame="1"],
+.player:has(input[value="2"]:checked) [data-frame="2"],
+.player:has(input[value="3"]:checked) [data-frame="3"],
+.player:has(input[value="4"]:checked) [data-frame="4"] {
+  visibility: visible;
+}
+.screen {
+  padding: clamp(1.15rem, 5cqi, 2rem);
+  min-width: 0;
+}
+.screenHead {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  margin-bottom: 1.15rem;
+}
+.appIcon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2.6rem;
+  height: 2.6rem;
+  border-radius: 0.7rem;
+  background: #e2ecff;
+  border: 1px solid #b8ceee;
+  color: var(--link);
+}
+.appIcon svg {
+  width: 1.35rem;
+  height: 1.35rem;
+}
+.actor {
+  font-size: 0.81rem;
+  font-weight: 600;
+  color: #455a72;
+  margin-bottom: 0.17rem;
+}
+.screenTitle {
+  display: block;
+  font-size: clamp(1.12rem, 4.5cqi, 1.5rem);
+  line-height: 1.18;
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+}
+.composer {
+  border: 1px solid #c5d0dd;
+  border-radius: 0.78rem;
+  background: var(--white);
+  box-shadow: 0 0.45rem 1rem -0.7rem #152e4d66;
+}
+.composer {
+  padding: 1rem;
+  border-color: #96b2da;
+}
+.message {
+  font-size: clamp(1rem, 3.6cqi, 1.16rem);
+  font-weight: 510;
+  line-height: 1.55;
+  letter-spacing: -0.018em;
+}
+.letter {
+  position: relative;
+}
+.sendRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 1rem;
+  font: 0.8rem var(--mono);
+  color: var(--muted);
+}
+.send {
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  background: var(--brand);
+  color: white;
+}
+.send svg {
+  width: 1.1rem;
+  height: 1.1rem;
+}
+.clockTrack {
+  height: 3px;
+  background: #d1dbe7;
+}
+.clock {
+  display: block;
+  height: 100%;
+  background: var(--brand);
+  transform: scaleX(0);
+  transform-origin: left;
+}
+.steps {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  padding: 0.4rem;
+  gap: 0.14rem;
+}
+.steps label {
+  position: relative;
+  cursor: pointer;
+  min-width: 0;
+  text-align: center;
+}
+.steps label > span {
+  display: grid;
+  place-items: center;
+  min-height: 2.65rem;
+  padding: 0.2rem 0.1rem;
+  border-radius: 0.4rem;
+  color: var(--muted);
+  font-size: clamp(0.76rem, 3cqi, 0.9rem);
+  font-weight: 600;
+}
+.steps label:hover > span {
+  background: var(--paper);
+}
+.steps input:checked + span {
+  color: var(--link);
+  background: var(--brand-wash);
+}
+.steps input:focus-visible + span {
+  outline: 2px solid var(--link);
+  outline-offset: -2px;
+}
+@keyframes elapsed {
+  to {
+    transform: scaleX(1);
+  }
+}
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(0.6rem);
+  }
+}
+@keyframes type {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes caret {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+@keyframes send {
+  0%,
+  78%,
+  100% {
+    transform: scale(1);
+  }
+  86% {
+    transform: scale(0.84);
+  }
+  93% {
+    transform: scale(1.12);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .player[data-animated="true"] .clock {
+    animation: elapsed var(--np-story-duration) linear both;
+    animation-play-state: var(--np-story-state);
+  }
+  .frame[data-active="true"] .screen {
+    animation: arrive 0.35s var(--ease) both;
+  }
+  .player[data-animated="true"] .frame[data-active="true"] .letter {
+    /* Hide during the delay, then leave the typed letter at its normal opacity. */
+    animation: type 1ms linear backwards;
+    animation-delay: calc(0.24s + var(--np-letter) * 30ms);
+    animation-play-state: var(--np-story-state);
+  }
+  .player[data-animated="true"] .frame[data-active="true"] .letter::after {
+    content: "";
+    position: absolute;
+    height: 1em;
+    width: 2px;
+    top: 0.1em;
+    right: -1px;
+    background: var(--brand);
+    opacity: 0;
+    animation: caret 30ms step-end;
+    animation-delay: calc(0.24s + var(--np-letter) * 30ms);
+    animation-play-state: var(--np-story-state);
+  }
+  .player[data-animated="true"] .frame[data-active="true"] .send {
+    animation: send var(--np-story-duration) both;
+    animation-play-state: var(--np-story-state);
+  }
+}
+.sent {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: #285f46;
+}
+.sent svg {
+  width: 0.95rem;
+  height: 0.95rem;
+}
+:global(.guide-section) > .player {
+  margin-block: 1.2rem;
+}
+
+.steps label:has(input:disabled) {
+  cursor: default;
+}
+.steps input:disabled + span {
+  color: #767a80;
+  background: transparent;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .player[data-animated="true"] .frame[data-active="true"] .sent {
+    animation: arrive 0.32s var(--np-story-sent-delay, 4.75s) var(--ease) both;
+    animation-play-state: var(--np-story-state);
+  }
+}

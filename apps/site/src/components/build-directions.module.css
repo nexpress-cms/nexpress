@@ -1,0 +1,129 @@
+.comparison {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 0.8rem;
+  margin-block: 1.2rem 1.5rem;
+}
+.card {
+  min-width: 0;
+  margin: 0;
+}
+.preview {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  background: var(--white);
+}
+.preview > div {
+  display: grid;
+  align-content: center;
+  min-height: 10.2rem;
+  padding: 0.85rem;
+  font-size: 0.73rem;
+  line-height: 1.35;
+}
+.preview strong {
+  margin-bottom: 0.65rem;
+  font-size: 1rem;
+  letter-spacing: -0.03em;
+}
+.preview ol,
+.preview ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.guided {
+  background: linear-gradient(to right, var(--brand) 0 4px, transparent 4px), var(--brand-wash);
+}
+.guided ol {
+  counter-reset: step;
+}
+.guided li {
+  display: flex;
+  align-items: center;
+  gap: 0.48rem;
+  position: relative;
+  padding: 0.15rem 0;
+  counter-increment: step;
+}
+.guided li::before {
+  content: counter(step);
+  display: grid;
+  place-items: center;
+  z-index: 1;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 50%;
+  background: var(--link);
+  color: var(--white);
+  font: 0.65rem/1 var(--mono);
+}
+.guided li + li::after {
+  content: "";
+  position: absolute;
+  top: -0.2rem;
+  left: 0.46rem;
+  height: 0.6rem;
+  border-left: 1px solid var(--link);
+}
+.index ul {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  border: 1px solid var(--line);
+  background: var(--line);
+}
+.index li {
+  display: grid;
+  align-content: start;
+  gap: 0.2rem;
+  padding: 0.28rem 0.38rem;
+  background: var(--paper);
+}
+.index li svg {
+  width: 0.83rem;
+  height: 0.83rem;
+  color: var(--link);
+}
+.desk {
+  color: var(--white);
+  background: var(--night);
+}
+.symptom {
+  color: #a7c9ff;
+  font-weight: 650;
+}
+.desk ul {
+  margin: 0.25rem 0 0 0.2rem;
+  border-left: 1px solid #72839e;
+}
+.desk li {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.15rem 0;
+}
+.desk li::before {
+  content: "";
+  width: 0.7rem;
+  border-top: 1px solid #72839e;
+}
+.card figcaption {
+  padding: 0.65rem 0.12rem 0;
+}
+.card h3 {
+  font-size: 1.02rem;
+  font-weight: 670;
+  line-height: 1.4;
+}
+.card h3 span {
+  color: var(--link);
+  font: 600 0.84rem/1 var(--mono);
+}
+.card figcaption p {
+  margin-top: 0.3rem;
+  color: var(--muted);
+  font-size: 0.91rem;
+  line-height: 1.55;
+}

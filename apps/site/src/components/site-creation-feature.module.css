@@ -1,0 +1,294 @@
+.section {
+  border-block-start: 1px solid var(--line);
+  background: var(--white);
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 0.86fr) minmax(0, 1.14fr);
+  grid-template-areas: "intro story" "examples story";
+  align-items: center;
+  gap: 1.5rem clamp(2rem, 5vw, 5.25rem);
+}
+
+.intro {
+  grid-area: intro;
+}
+
+.intro h2 {
+  text-wrap: balance;
+}
+
+.story {
+  grid-area: story;
+  min-width: 0;
+  scroll-margin-top: 1.5rem;
+}
+.art {
+  flex: 0 1 9.2rem;
+  width: 9.2rem;
+  overflow: hidden;
+  border: 1px solid #dce2ec;
+  border-radius: 1rem;
+  background:
+    radial-gradient(ellipse at 42% 42%, #ffffffb8, transparent 67%),
+    linear-gradient(#7593c014 1px, transparent 1px) center / 1.6rem 1.6rem,
+    linear-gradient(90deg, #7593c014 1px, transparent 1px) center / 1.6rem 1.6rem,
+    #eef2f7;
+}
+
+.art :global(.creation-art) {
+  width: 100%;
+  aspect-ratio: 1.7;
+}
+
+.art :global(.scene-placeholder) i {
+  grid-area: 1 / 1;
+  width: 33%;
+  aspect-ratio: 1.3;
+  border: 1px solid #8395b2;
+  border-top: 0.45rem solid #273850;
+  border-radius: 0.35rem;
+  background:
+    linear-gradient(#709ad9, #709ad9) 16% 21% / 62% 14% no-repeat,
+    repeating-linear-gradient(#abbbd0 0 2px, transparent 2px 8px) 18% 78% / 74% 40% no-repeat,
+    #fafcff;
+  box-shadow:
+    0.1rem 0.2rem 0 #8395b2,
+    0 0.7rem 1.3rem #27385024;
+  transform: translate(-72%, -13%) rotate(-11deg);
+}
+
+.art :global(.scene-placeholder) i:nth-child(2) {
+  z-index: 1;
+  background:
+    linear-gradient(135deg, #347bdc 50%, #96b8ed 50%) 20% 45% / 39% 64% no-repeat,
+    linear-gradient(140deg, #b5c9e4 55%, #465a7a 55%) 84% 45% / 30% 64% no-repeat,
+    #f7faff;
+  transform: translateY(12%) rotate(-2deg);
+}
+
+.art :global(.scene-placeholder) i:last-child {
+  background:
+    radial-gradient(circle, #347bdc 30%, transparent 34%) 14% 50% / 15% 24% repeat-y,
+    repeating-linear-gradient(#9aabc1 0 3px, transparent 3px 15px) 77% 48% / 57% 61% no-repeat,
+    #f5f8fc;
+  transform: translate(72%, -10%) rotate(9deg);
+}
+
+.examples {
+  grid-area: examples;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.examples legend {
+  margin-bottom: 0.6rem;
+  padding: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+.caseOptions {
+  display: grid;
+  gap: 0.45rem;
+}
+.caseOptions label {
+  position: relative;
+  cursor: pointer;
+  min-width: 0;
+}
+.caseCard {
+  height: 100%;
+  display: grid;
+  grid-template-columns: 1.25rem 1fr 1rem;
+  gap: 0.7rem;
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  color: var(--ink);
+}
+.caseCard > svg {
+  width: 1.15rem;
+  height: 1.15rem;
+  margin-top: 0.16rem;
+  color: var(--muted);
+}
+.caseCard > .caseArrow {
+  width: 1rem;
+  align-self: center;
+  opacity: 0;
+}
+.caseCard strong {
+  display: block;
+  font-size: 1rem;
+  letter-spacing: -0.015em;
+}
+.caseSummary {
+  display: block;
+  margin-top: 0.14rem;
+  font-size: 0.9rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+.caseOptions label:hover .caseCard {
+  border-color: #95aac4;
+}
+.caseOptions input:checked + .caseCard {
+  border-color: #90b2e3;
+  background: var(--brand-wash);
+}
+.caseOptions input:checked + .caseCard :is(strong, svg) {
+  color: var(--link);
+}
+.caseOptions input:checked + .caseCard .caseArrow {
+  opacity: 1;
+}
+.caseOptions input:focus-visible + .caseCard {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+.readCases details {
+  margin-block: 0.45rem;
+  padding: 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+}
+.readCases summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.readCases p {
+  margin-block: 0.75rem;
+}
+@media (scripting: none) {
+  .examples,
+  .player {
+    display: none;
+  }
+}
+.guide h3 {
+  font-size: 1.15rem;
+  font-weight: 680;
+  letter-spacing: -0.026em;
+}
+
+.importLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 2.75rem;
+  margin-top: 0.45rem;
+  font-size: 0.9rem;
+}
+
+.importLink svg {
+  flex: none;
+  width: 1rem;
+}
+.guide p {
+  margin-top: 0.3rem;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.guide {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem 2.4rem;
+  margin-top: clamp(1.4rem, 3.2vw, 2.8rem);
+  border-top: 1px solid var(--line);
+  padding-top: clamp(1.2rem, 2.4vw, 1.8rem);
+}
+
+.guideCopy {
+  flex: 1 1 20rem;
+  max-width: 35rem;
+}
+
+.guide h3 a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.25rem;
+  color: var(--link);
+}
+
+.guide h3 a:hover {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.guide ol {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1.1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.guide li a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  font-size: 0.92rem;
+}
+
+@media (max-width: 53rem) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "intro" "examples" "story";
+    gap: 1rem;
+  }
+  .caseOptions {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .caseCard {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    min-height: 2.75rem;
+    gap: 0.4rem;
+    padding: 0.5rem 0.25rem;
+  }
+  .caseCard > svg {
+    margin: 0;
+  }
+  .caseCard strong {
+    font-size: 0.92rem;
+  }
+  .caseCard > .caseArrow,
+  .caseSummary {
+    display: none;
+  }
+  .guideCopy {
+    flex: none;
+  }
+  .guide {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(4rem, 6.5rem);
+    align-items: center;
+    gap: 0.5rem 0.8rem;
+  }
+  .guideCopy {
+    grid-area: 1/1;
+  }
+  .art {
+    grid-area: 1/2;
+    width: 100%;
+  }
+  .guide ol {
+    grid-column: 1/-1;
+  }
+}
+
+@media (max-width: 24rem) {
+  .caseCard {
+    flex-direction: column;
+    gap: 0.15rem;
+  }
+}

@@ -1,0 +1,144 @@
+.preview {
+  display: grid;
+  align-content: center;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  container-type: inline-size;
+  background: #f6f0dc;
+  color: #283e32;
+  text-align: start;
+}
+
+.sheet {
+  display: grid;
+  gap: 3.3cqi;
+  padding: 5cqi 6cqi;
+  font-size: 4.3cqi;
+  font-weight: 600;
+  line-height: 1.2;
+  word-break: keep-all;
+}
+
+.name {
+  padding-block-end: 2cqi;
+  border-bottom: 0.6cqi solid currentColor;
+  font-size: 8cqi;
+  font-weight: 750;
+  letter-spacing: -0.05em;
+}
+
+.poster {
+  display: grid;
+  gap: 2.2cqi;
+  padding: 3.8cqi 4cqi;
+  border-inline-start: 2.2cqi solid #d96937;
+  background: #e3e7c6;
+}
+
+.meta {
+  font-size: 3.2cqi;
+  font-weight: 550;
+  line-height: 1.2;
+}
+
+.headline {
+  max-width: 75%;
+  font:
+    750 9cqi/1 Georgia,
+    serif;
+  letter-spacing: -0.045em;
+}
+
+.line,
+.questionHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2cqi;
+}
+
+.preview[data-design="questions"] {
+  color: #392958;
+  background: #f4effa;
+}
+
+.preview[data-design="questions"] .name {
+  font-size: 4.1cqi;
+  border-bottom: 0.45cqi solid #d2c8df;
+}
+
+.questionHead {
+  font-size: 7cqi;
+  letter-spacing: -0.055em;
+}
+
+.ask {
+  flex: none;
+  padding: 2cqi 3cqi;
+  background: #634693;
+  color: #fff;
+  border-radius: 4cqi;
+  font-size: 3.4cqi;
+  letter-spacing: 0;
+}
+
+.question {
+  display: flex;
+  align-items: center;
+  gap: 2.5cqi;
+  border-bottom: 0.5cqi solid #d2c8df;
+  padding-bottom: 2.4cqi;
+  font-size: 4.2cqi;
+}
+
+.question::before {
+  content: "";
+  display: block;
+  flex: none;
+  width: 4.8cqi;
+  height: 4.1cqi;
+  border: 0.7cqi solid #8c72ad;
+  border-radius: 1.8cqi 1.8cqi 1.8cqi 0;
+}
+
+.noticeLink {
+  justify-self: end;
+  font-size: 3.3cqi;
+}
+
+.preview[data-design="directory"] {
+  color: #eef5fa;
+  background: #213b4a;
+}
+
+.preview[data-design="directory"] .name {
+  border: 0;
+}
+
+.boards {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3cqi;
+}
+
+.tile {
+  display: grid;
+  align-content: end;
+  gap: 1.5cqi;
+  min-height: 31cqi;
+  padding: 3.6cqi;
+  border-radius: 1.9cqi;
+  background: #f1cd8d;
+  color: #372d20;
+  font-size: 5cqi;
+}
+
+.tile:last-child {
+  background: #b5d8c5;
+  color: #233c34;
+}
+
+.tileIcon {
+  font: 700 9cqi/1 var(--mono);
+}

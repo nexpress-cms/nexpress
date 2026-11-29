@@ -1,0 +1,235 @@
+.reviewCheck,
+.statusChange,
+.published,
+.match {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.48rem;
+}
+.document,
+.review,
+.receipt,
+.catalog {
+  border: 1px solid #c5d0dd;
+  border-radius: 0.78rem;
+  background: var(--white);
+  box-shadow: 0 0.45rem 1rem -0.7rem #152e4d66;
+}
+.catalog {
+  padding: 0.35rem;
+}
+.product {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.7rem 0.75rem;
+  border: 1px solid transparent;
+  border-radius: 0.55rem;
+}
+.product strong,
+.product small {
+  display: block;
+}
+.product small {
+  font: 0.84rem var(--mono);
+  margin-top: 0.22rem;
+  color: var(--muted);
+}
+.product[data-eligible="true"] {
+  background: #eff5ff;
+  border-color: #aac6ef;
+}
+.swatch {
+  display: grid;
+  place-items: center;
+  width: 2.4rem;
+  height: 2.4rem;
+  border-radius: 0.5rem;
+  background: #faedeb;
+  color: #974e42;
+}
+.product[data-eligible="true"] .swatch {
+  background: #d8e8ff;
+  color: #1856a8;
+}
+.swatch svg {
+  width: 1.35rem;
+  height: 1.35rem;
+}
+.match {
+  margin-inline-start: auto;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.product[data-eligible="true"] .match {
+  font-weight: 650;
+  color: var(--link);
+}
+.match svg,
+.published svg {
+  width: 0.95rem;
+  height: 0.95rem;
+}
+.document,
+.review,
+.receipt {
+  padding: clamp(0.85rem, 3.8cqi, 1.3rem);
+}
+.docName,
+.fields > div,
+.receipt > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.7rem;
+}
+.docName,
+.review > strong {
+  font-size: 1rem;
+  line-height: 1.35;
+}
+.docName {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 0.7rem;
+  align-items: center;
+}
+.badge,
+.published {
+  flex: none;
+  border-radius: 0.35rem;
+  padding: 0.15rem 0.5rem;
+  font-size: 0.8rem;
+  font-weight: 650;
+}
+.badge {
+  background: #fff1d6;
+  color: #76501c;
+}
+.fields {
+  display: grid;
+  gap: 0.45rem;
+  margin-top: 0.8rem;
+  font-size: 0.9rem;
+}
+.fields dt,
+.receipt dt {
+  color: var(--muted);
+}
+.fields dd {
+  font-weight: 570;
+  text-align: end;
+}
+.fields time {
+  white-space: nowrap;
+}
+.reviewCheck {
+  display: flex;
+  margin: 0.75rem 0 1rem;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+.reviewCheck svg {
+  width: 1.05rem;
+  height: 1.05rem;
+}
+.statusChange {
+  width: 100%;
+  gap: 0.75rem;
+  padding-top: 0.8rem;
+  border-top: 1px solid var(--line);
+}
+.statusChange > svg {
+  width: 1.1rem;
+  color: var(--muted);
+}
+.published {
+  background: #e3f3e9;
+  color: #1f6140;
+}
+.receipt > div {
+  padding: 0.16rem 0;
+  font-size: 0.94rem;
+}
+.receipt dd {
+  font-variant-numeric: tabular-nums;
+}
+.receipt .deduction :is(dt, dd) {
+  color: var(--link);
+}
+.receipt .total {
+  margin-top: 0.5rem;
+  padding-top: 0.65rem;
+  border-top: 1px dashed #b6bec7;
+}
+.total dt {
+  font-weight: 650;
+  color: var(--ink);
+}
+.total dd {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: end;
+  align-items: baseline;
+  gap: 0.3rem 0.55rem;
+}
+.total del {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.total strong {
+  font-size: clamp(1.2rem, 5cqi, 1.65rem);
+  letter-spacing: -0.045em;
+}
+@container (max-width: 24rem) {
+  .fields > div:last-child {
+    display: grid;
+    gap: 0.16rem;
+  }
+  .fields > div:last-child dd {
+    text-align: start;
+  }
+  .product {
+    gap: 0.5rem;
+    padding: 0.55rem;
+  }
+}
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(0.6rem);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-animated="true"]
+    [data-frame][data-active="true"]
+    :is(.product, .document, .published, .total) {
+    animation: arrive 0.52s 0.32s var(--ease) both;
+    animation-play-state: var(--np-story-state);
+  }
+  [data-animated="true"] [data-frame][data-active="true"] :is(.published, .total) {
+    animation-delay: 0.95s;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-animated="true"] [data-frame][data-active="true"] :is(.match, .fields dd, .docName .badge) {
+    animation: arrive 0.32s var(--ease) both;
+    animation-play-state: var(--np-story-state);
+  }
+
+  [data-animated="true"] [data-frame][data-active="true"] .match {
+    animation-delay: 0.82s;
+  }
+  [data-animated="true"] [data-frame][data-active="true"] .fields > div:nth-child(1) dd {
+    animation-delay: 0.5s;
+  }
+  [data-animated="true"] [data-frame][data-active="true"] .fields > div:nth-child(2) dd {
+    animation-delay: 0.95s;
+  }
+  [data-animated="true"] [data-frame][data-active="true"] .fields > div:nth-child(3) dd {
+    animation-delay: 1.4s;
+  }
+  [data-animated="true"] [data-frame][data-active="true"] .docName .badge {
+    animation-delay: 2.1s;
+  }
+}

@@ -1,0 +1,89 @@
+diff --git a/src/app/workshops/page.tsx b/src/app/workshops/page.tsx
+new file mode 100644
+index 0000000..a84c11c
+--- /dev/null
++++ b/src/app/workshops/page.tsx
+@@ -0,0 +1,27 @@
++import { findWorkshopSessions } from "@/db/generated/documents";
++import { ensureFor } from "@/lib/bootstrap";
++
++export const dynamic = "force-dynamic";
++
++export default async function Workshops() {
++  await ensureFor("read");
++  const schedule = await findWorkshopSessions({
++    sort: "startsAt",
++    where: { status: "published", visibility: "public" },
++    limit: 50,
++  });
++  return (
++    <main>
++      <h1>Workshop schedule</h1>
++      <ol>
++        {schedule.docs.map((session) => (
++          <li key={session.id}>
++            <time>{new Date(session.startsAt).toISOString().slice(0, 10)}</time>
++            <strong>{session.title}</strong>
++            <span>{session.venue}</span>
++          </li>
++        ))}
++      </ol>
++    </main>
++  );
++}
+diff --git a/src/collections/workshop-sessions.ts b/src/collections/workshop-sessions.ts
+new file mode 100644
+index 0000000..2c0468e
+--- /dev/null
++++ b/src/collections/workshop-sessions.ts
+@@ -0,0 +1,19 @@
++import { defineCollection, isEditorOrAbove } from "@nexpress/core";
++
++export const workshopSessions = defineCollection({
++  slug: "workshop-sessions",
++  labels: { singular: "Workshop session", plural: "Workshop sessions" },
++  admin: { group: "Content", listColumns: ["title", "startsAt", "venue"] },
++  access: {
++    read: () => true,
++    create: isEditorOrAbove,
++    update: isEditorOrAbove,
++    delete: isEditorOrAbove,
++  },
++  versions: { drafts: { autosave: true }, max: 10 },
++  fields: [
++    { name: "title", type: "text", label: "Session", required: true },
++    { name: "startsAt", type: "date", label: "Starts at", required: true },
++    { name: "venue", type: "text", label: "Venue", required: true },
++  ],
++});
+diff --git a/src/lib/custom-routes.ts b/src/lib/custom-routes.ts
+index a5514df..4dd0ff6 100644
+--- a/src/lib/custom-routes.ts
++++ b/src/lib/custom-routes.ts
+@@ -5,4 +5,7 @@ import { npDefineCustomRoutes } from "@nexpress/core/routes";
+  * Code-owned public routes shown in Admin Settings and navigation autocomplete.
+  * Add hand-authored static or Next-style dynamic paths to this catalog.
+  */
+-export const npCustomRoutes = npDefineCustomRoutes([...npDefaultCustomRoutes]);
++export const npCustomRoutes = npDefineCustomRoutes([
++  ...npDefaultCustomRoutes,
++  { path: "/workshops", label: "Workshop schedule" },
++]);
+diff --git a/src/nexpress.config.ts b/src/nexpress.config.ts
+index 32f1e56..e6de521 100644
+--- a/src/nexpress.config.ts
++++ b/src/nexpress.config.ts
+@@ -1,3 +1,4 @@
++import { workshopSessions } from "./collections/workshop-sessions";
+ import { defineConfig, npAgentDisabledProjectConfigV1 } from "@nexpress/core";
+ import {
+   defaultCollections,
+@@ -22,7 +23,7 @@ export default defineConfig({
+   },
+   storage: storageFromEnv(),
+   agents: npAgentDisabledProjectConfigV1,
+-  collections: [...defaultCollections],
++  collections: [...defaultCollections, workshopSessions],
+   themes: [
+     ...defaultThemes,
+     // @nexpress:themes-list-start

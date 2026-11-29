@@ -1,0 +1,184 @@
+{
+  "draft": {
+    "id": "7353cd5f-0433-4760-b811-91cea926b1d7",
+    "name": "Weekend Blue Mug · 10% off",
+    "author": "editor",
+    "reviewer": "admin",
+    "status": "draft",
+    "visibility": "private",
+    "start": "2026-11-27T15:00:00.000Z",
+    "end": "2026-11-29T15:00:00.000Z"
+  },
+  "draftBlue": {
+    "timestamp": "2026-11-28T03:00:00.000Z",
+    "totals": [
+      {
+        "currency": "KRW",
+        "subtotalMinor": 20000,
+        "discountMinor": 0,
+        "totalMinor": 20000
+      }
+    ],
+    "applied": [],
+    "couponCodes": [],
+    "ready": true
+  },
+  "draftMixed": {
+    "timestamp": "2026-11-28T03:00:00.000Z",
+    "totals": [
+      {
+        "currency": "KRW",
+        "subtotalMinor": 35000,
+        "discountMinor": 0,
+        "totalMinor": 35000
+      }
+    ],
+    "applied": [],
+    "couponCodes": [],
+    "ready": true
+  },
+  "published": {
+    "id": "7353cd5f-0433-4760-b811-91cea926b1d7",
+    "status": "published",
+    "visibility": "private",
+    "actor": "admin"
+  },
+  "publishedBlue": {
+    "timestamp": "2026-11-28T03:00:00.000Z",
+    "totals": [
+      {
+        "currency": "KRW",
+        "subtotalMinor": 20000,
+        "discountMinor": 2000,
+        "totalMinor": 18000
+      }
+    ],
+    "applied": [
+      {
+        "id": "7353cd5f-0433-4760-b811-91cea926b1d7",
+        "lineDiscounts": [
+          {
+            "lineKey": "025efb75-f11b-4020-936a-04cde7ad3f8d:_",
+            "discountMinor": 2000
+          }
+        ]
+      }
+    ],
+    "couponCodes": [],
+    "ready": true
+  },
+  "publishedRed": {
+    "timestamp": "2026-11-28T03:00:00.000Z",
+    "totals": [
+      {
+        "currency": "KRW",
+        "subtotalMinor": 15000,
+        "discountMinor": 0,
+        "totalMinor": 15000
+      }
+    ],
+    "applied": [],
+    "couponCodes": [],
+    "ready": true
+  },
+  "publishedMixed": {
+    "timestamp": "2026-11-28T03:00:00.000Z",
+    "totals": [
+      {
+        "currency": "KRW",
+        "subtotalMinor": 35000,
+        "discountMinor": 2000,
+        "totalMinor": 33000
+      }
+    ],
+    "applied": [
+      {
+        "id": "7353cd5f-0433-4760-b811-91cea926b1d7",
+        "lineDiscounts": [
+          {
+            "lineKey": "025efb75-f11b-4020-936a-04cde7ad3f8d:_",
+            "discountMinor": 2000
+          }
+        ]
+      }
+    ],
+    "couponCodes": [],
+    "ready": true
+  },
+  "beforeStart": {
+    "timestamp": "2026-11-27T14:59:59.999Z",
+    "totals": [
+      {
+        "currency": "KRW",
+        "subtotalMinor": 20000,
+        "discountMinor": 0,
+        "totalMinor": 20000
+      }
+    ],
+    "applied": [],
+    "couponCodes": [],
+    "ready": true
+  },
+  "atStart": {
+    "timestamp": "2026-11-27T15:00:00.000Z",
+    "totals": [
+      {
+        "currency": "KRW",
+        "subtotalMinor": 20000,
+        "discountMinor": 2000,
+        "totalMinor": 18000
+      }
+    ],
+    "applied": [
+      {
+        "id": "7353cd5f-0433-4760-b811-91cea926b1d7",
+        "lineDiscounts": [
+          {
+            "lineKey": "025efb75-f11b-4020-936a-04cde7ad3f8d:_",
+            "discountMinor": 2000
+          }
+        ]
+      }
+    ],
+    "couponCodes": [],
+    "ready": true
+  },
+  "beforeEnd": {
+    "timestamp": "2026-11-29T14:59:59.999Z",
+    "totals": [
+      {
+        "currency": "KRW",
+        "subtotalMinor": 20000,
+        "discountMinor": 2000,
+        "totalMinor": 18000
+      }
+    ],
+    "applied": [
+      {
+        "id": "7353cd5f-0433-4760-b811-91cea926b1d7",
+        "lineDiscounts": [
+          {
+            "lineKey": "025efb75-f11b-4020-936a-04cde7ad3f8d:_",
+            "discountMinor": 2000
+          }
+        ]
+      }
+    ],
+    "couponCodes": [],
+    "ready": true
+  },
+  "atEnd": {
+    "timestamp": "2026-11-29T15:00:00.000Z",
+    "totals": [
+      {
+        "currency": "KRW",
+        "subtotalMinor": 20000,
+        "discountMinor": 0,
+        "totalMinor": 20000
+      }
+    ],
+    "applied": [],
+    "couponCodes": [],
+    "ready": true
+  }
+}

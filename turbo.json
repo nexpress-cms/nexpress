@@ -40,6 +40,10 @@
       "dependsOn": ["^build"],
       "outputs": [".next/**", "dist/**"]
     },
+    "@nexpress/site#build": {
+      "outputs": [".next/**", "out/**"],
+      "env": ["NP_OFFICIAL_SITE_URL"]
+    },
     "create-nexpress#build": {
       "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/core/package.json"],
@@ -53,6 +57,9 @@
       "dependsOn": ["^build"]
     },
     "@nexpress/app#typecheck": {
+      "dependsOn": ["build"]
+    },
+    "@nexpress/site#typecheck": {
       "dependsOn": ["build"]
     },
     "@nexpress/web#typecheck": {

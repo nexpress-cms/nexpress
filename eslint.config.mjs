@@ -83,6 +83,7 @@ export default tseslint.config(
       "packages/blocks/**/*.{ts,tsx}",
       "packages/theme/**/*.{ts,tsx}",
       "packages/auth-pages/**/*.{ts,tsx}",
+      "apps/site/**/*.{ts,tsx}",
       "apps/web/**/*.{ts,tsx}",
     ],
     plugins: {

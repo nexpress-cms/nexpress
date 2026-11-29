@@ -1,0 +1,27 @@
+.section {
+  border-block-start: 1px solid var(--line);
+  background: var(--white);
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.08fr);
+  align-items: center;
+  gap: clamp(2rem, 6vw, 5.5rem);
+}
+
+.layout h2 {
+  text-wrap: balance;
+}
+
+.guide {
+  display: inline-block;
+  margin-top: 1rem;
+}
+
+@media (max-width: 51rem) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.5rem;
+  }
+}

@@ -1,0 +1,379 @@
+.cover,
+.page {
+  --np-journal-paper: #f5f1e7;
+  --np-journal-ink: #22291f;
+  --np-journal-accent: #506848;
+  --np-journal-line: #a5a99b;
+  background: var(--np-journal-paper);
+  color: var(--np-journal-ink);
+}
+[data-design="notebook"].cover,
+[data-design="notebook"].page {
+  --np-journal-paper: #fcf8ea;
+  --np-journal-ink: #392f24;
+  --np-journal-accent: #88542f;
+  --np-journal-line: #cfbfa9;
+}
+[data-design="index"].cover,
+[data-design="index"].page {
+  --np-journal-paper: #182956;
+  --np-journal-ink: #f2f5ff;
+  --np-journal-accent: #b3ddff;
+  --np-journal-line: #687a9b;
+}
+.cover {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  container-type: inline-size;
+  text-align: start;
+}
+.coverInner {
+  display: block;
+  padding: clamp(0.95rem, 5cqi, 3.5rem);
+}
+.masthead {
+  display: block;
+  padding-bottom: 0.14em;
+  border-bottom: 2px solid currentColor;
+  font:
+    600 clamp(2.1rem, 10cqi, 6.5rem)/1 Georgia,
+    "Nanum Myeongjo",
+    serif;
+  letter-spacing: -0.065em;
+}
+.feature {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.75fr);
+  gap: 5cqi;
+  align-items: center;
+  margin-block: 4cqi;
+}
+.featureBody,
+.noteText,
+.stamp {
+  display: grid;
+  gap: 0.5em;
+}
+.kicker,
+.sectionTitle,
+.more > span,
+.stamp,
+.tagRow > span,
+.indexRow small,
+.dateline {
+  font-family: var(--mono);
+  font-weight: 500;
+  color: var(--np-journal-accent);
+}
+.kicker,
+.sectionTitle,
+.more > span {
+  font-size: clamp(0.8rem, 1.8cqi, 1rem);
+}
+.lead {
+  font:
+    600 clamp(1.7rem, 6.3cqi, 4.2rem)/1.06 Georgia,
+    "Nanum Myeongjo",
+    serif;
+  letter-spacing: -0.04em;
+  text-wrap: balance;
+}
+.excerpt {
+  font-size: clamp(1rem, 2.1cqi, 1.12rem);
+  max-width: 34em;
+  margin-top: 0.4em;
+}
+.wave {
+  min-height: 3em;
+  aspect-ratio: 1.32;
+  display: grid;
+  align-items: center;
+  overflow: hidden;
+  background:
+    repeating-linear-gradient(0deg, transparent 0 19%, #ffffff20 19% 20%),
+    linear-gradient(150deg, #749b74, #2b4a43);
+}
+.wave i {
+  display: block;
+  margin-inline: 8%;
+  height: 70%;
+  background: repeating-linear-gradient(90deg, #f6f2c7 0 1.6%, transparent 1.6% 3.8%);
+  clip-path: polygon(
+    0 49%,
+    6% 44%,
+    13% 26%,
+    18% 40%,
+    26% 5%,
+    32% 34%,
+    40% 17%,
+    45% 46%,
+    53% 25%,
+    61% 1%,
+    67% 33%,
+    76% 20%,
+    82% 41%,
+    89% 30%,
+    96% 47%,
+    100% 49%,
+    100% 51%,
+    96% 53%,
+    89% 70%,
+    82% 59%,
+    76% 80%,
+    67% 67%,
+    61% 99%,
+    53% 75%,
+    45% 54%,
+    40% 83%,
+    32% 66%,
+    26% 95%,
+    18% 60%,
+    13% 74%,
+    6% 56%,
+    0 51%
+  );
+}
+.more {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1em;
+  border-top: 1px solid var(--np-journal-line);
+  padding-top: 1em;
+  font-weight: 650;
+}
+.cover[data-design="notebook"] .coverInner {
+  background:
+    linear-gradient(
+      to right,
+      transparent 0 12%,
+      #b1765238 12% calc(12% + 1px),
+      transparent calc(12% + 1px)
+    ),
+    repeating-linear-gradient(
+      to bottom,
+      transparent 0 calc(3cqi - 1px),
+      #b7b39832 calc(3cqi - 1px) 3cqi
+    );
+  padding-inline-start: 15cqi;
+}
+.cover[data-design="notebook"] .masthead {
+  border: 0;
+  font-style: italic;
+  font-size: clamp(2.1rem, 8.7cqi, 5.6rem);
+}
+.sectionTitle {
+  display: block;
+  margin: 2.2cqi 0;
+}
+.note,
+.indexRow,
+.tagRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2.8cqi;
+}
+.note {
+  align-items: start;
+  justify-content: start;
+  padding: 2.1cqi 0;
+  border-top: 1px solid var(--np-journal-line);
+}
+.stamp {
+  min-width: 5em;
+  font-size: clamp(0.8rem, 2cqi, 1.03rem);
+  gap: 0;
+}
+.noteText {
+  gap: 0.06em;
+}
+.noteText strong {
+  font-size: clamp(1.15rem, 3.2cqi, 2.15rem);
+  line-height: 1.25;
+  letter-spacing: -0.03em;
+}
+.noteText > span {
+  font-size: clamp(0.85rem, 1.75cqi, 1rem);
+  color: var(--np-journal-accent);
+}
+.cover[data-design="index"] .masthead {
+  font:
+    740 clamp(2rem, 7.5cqi, 5rem)/1.1 system-ui,
+    sans-serif;
+  letter-spacing: -0.07em;
+  border-color: var(--np-journal-line);
+}
+.tagRow {
+  align-items: center;
+  padding: 1.3cqi 2.2cqi;
+  background: #adceff;
+  color: #14244c;
+}
+.tagRow > span {
+  font-size: 0.8em;
+  color: inherit;
+}
+.tagRow strong {
+  font: 640 clamp(1.2rem, 3.6cqi, 2.3rem)/1.3 var(--mono);
+}
+.indexRow {
+  padding: 1.8cqi 0;
+  border-bottom: 1px solid var(--np-journal-line);
+}
+.indexRow strong {
+  font-size: clamp(1rem, 2.4cqi, 1.6rem);
+}
+.indexRow small {
+  font-size: clamp(0.76rem, 1.75cqi, 0.95rem);
+}
+.cover a:hover,
+.page a:hover {
+  text-decoration: underline;
+  text-underline-offset: 0.17em;
+}
+/* Thumbnails use the publication layout at the width of their own choice card. */
+.cover[data-preview] {
+  pointer-events: none;
+}
+.cover[data-preview] .coverInner {
+  padding: 5cqi;
+  box-sizing: border-box;
+  min-height: 63cqi;
+  font-size: 2.75cqi;
+  line-height: 1.35;
+}
+.cover[data-preview][data-design="notebook"] .coverInner {
+  padding-inline-start: 15cqi;
+}
+.cover[data-preview] .masthead {
+  font-size: 9.5cqi;
+  border-bottom-width: max(1px, 0.36cqi);
+}
+.cover[data-preview] .lead {
+  font-size: 6.5cqi;
+}
+.cover[data-preview] .excerpt,
+.cover[data-preview] .noteText > span,
+.cover[data-preview] .indexRow small {
+  font-size: 2.7cqi;
+}
+.cover[data-preview] :is(.kicker, .sectionTitle, .more > span, .stamp) {
+  font-size: 2.6cqi;
+}
+.cover[data-preview] .noteText strong,
+.cover[data-preview] .indexRow strong {
+  font-size: 4.2cqi;
+}
+.cover[data-preview] .tagRow strong {
+  font-size: 5cqi;
+}
+.cover[data-preview] .more {
+  padding-top: 1.4cqi;
+}
+.page {
+  min-height: 100vh;
+  padding: 0 clamp(1rem, 5vw, 5rem);
+}
+.pageInner {
+  max-width: 65rem;
+  margin: auto;
+}
+.miniNav,
+.foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  padding-block: 0.85rem;
+  border-bottom: 1px solid var(--np-journal-line);
+  font-size: 0.9rem;
+}
+.miniNav a,
+.foot a,
+.tagLink,
+.journalLink {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.foot {
+  border: 0;
+  border-top: 1px solid var(--np-journal-line);
+}
+.page .cover {
+  margin: 1.75rem auto;
+}
+.page .coverInner {
+  padding-inline: 0;
+}
+.page .cover[data-design="notebook"] .coverInner {
+  padding-inline-start: 15cqi;
+}
+.reading {
+  margin: auto;
+  max-width: 43rem;
+  padding: clamp(2rem, 7vw, 6rem) 0;
+}
+.reading h1 {
+  font-size: clamp(2.3rem, 7vw, 5rem);
+  line-height: 1.04;
+  letter-spacing: -0.055em;
+  margin: 0.35em 0 0;
+  text-wrap: balance;
+}
+.page[data-design="editorial"] .reading h1,
+.page[data-design="notebook"] .reading h1 {
+  font-family: Georgia, "Nanum Myeongjo", serif;
+}
+.page[data-design="notebook"] .reading {
+  border-inline-start: 1px solid var(--np-journal-line);
+  padding-inline-start: clamp(0.85rem, 3vw, 2rem);
+}
+.page[data-design="index"] .reading h1 {
+  color: var(--np-journal-accent);
+}
+.journalLink {
+  font-weight: 650;
+}
+.dateline {
+  margin-top: 1rem;
+  font-size: 0.87rem;
+}
+.deck {
+  font-size: clamp(1.1rem, 2.3vw, 1.46rem);
+  line-height: 1.5;
+  margin-top: 1.2rem;
+}
+.bodyText {
+  font-size: 1.06rem;
+  line-height: 1.85;
+  margin-top: 1rem;
+}
+.tagLink {
+  display: inline-block;
+  color: var(--np-journal-accent);
+  margin-top: 1.6rem;
+}
+.articleList {
+  list-style: none;
+  padding: 0;
+  margin: 1.8rem 0 0;
+}
+.articleList li {
+  display: grid;
+  grid-template-columns: 5.5em 1fr;
+  gap: 1rem;
+  padding: 0.8rem 0;
+  align-items: baseline;
+  border-top: 1px solid var(--np-journal-line);
+}
+.articleList time {
+  font-family: var(--mono);
+  font-size: 0.86rem;
+  color: var(--np-journal-accent);
+}
+.articleList a {
+  font-weight: 650;
+}
