@@ -190,16 +190,17 @@ Once `finish` creates a plan, its requester session must
 remain live through execution. If that session is lost, use a fresh isolated
 fixture for a full rerun.
 
-## Answer a question from the handoff
+## Answer a question from the current report
 
 The default `record` creates one unanswered question. To exercise selection
 in a fresh pilot, run `journey.ts record "$pilot_receipts" --two-questions`
 in the recording step above, then run `finish` as usual.
 
-Choose a question from the **questions** card in
-`operations-handoff.json`. Copy its exact `items[].href` and save your reply
-as a UTF-8 Markdown file. For example, with `question_path` set to the chosen
-`/boards/questions/<uuid>` path, run the following command.
+On the recorded site, sign in as a site administrator, open `/admin/ops`,
+and select **View report JSON**. Refresh the report to see questions posted
+since the original handoff. From the complete **questions** card, copy the chosen
+`items[].href` into `question_path` and save your reply as a UTF-8 Markdown
+file. Use the original receipt directory.
 
 ```sh
 pnpm exec tsx scripts/community-operations/journey.ts answer "$pilot_receipts" "$question_path" ./reply.md
@@ -210,7 +211,9 @@ is listed in a fresh, complete report. It posts your text with the existing
 `member-one` account. One final line ending in the file is optional. The
 command checks the public reply and verifies that the unanswered count
 fell by one, the selected question disappeared, and the other previously
-listed questions remain. The report previews up to three links.
+listed questions remain. The report previews up to three links. Choosing a
+new question leaves the original handoff intact. An explicit selection also
+works if the report was unavailable at handoff and has since recovered.
 
 On the original single-question fixture, `answer "$pilot_receipts"` still
 uses the sample database reply when the recorded question is the sole

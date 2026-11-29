@@ -201,7 +201,7 @@ test("only the handed-off question can reserve a reply, even across an ambiguous
   );
 });
 
-test("an operator's selected reply preserves the other unanswered item and replays its original result", async (t) => {
+test("a question posted after handoff can be selected from the live report and retried once answered", async (t) => {
   const receipts = await mkdtemp(join(tmpdir(), "np-pilot-selection-"));
   t.after(() => rm(receipts, { recursive: true, force: true }));
   const primary = "00000000-0000-4000-8000-000000000001";
@@ -233,7 +233,7 @@ test("an operator's selected reply preserves the other unanswered item and repla
     origin,
     buildId: "build",
     unansweredQuestionId: primary,
-    dailyReport: observe([primary, selected]),
+    dailyReport: observe([primary]),
   };
   const reply = {
     id: "reply",
@@ -294,12 +294,24 @@ test("an operator's selected reply preserves the other unanswered item and repla
     },
   };
   await assert.rejects(
-    followUpPilotQuestion({ ...input, selection: undefined }),
+    followUpPilotQuestion({
+      ...input,
+      handoff: { ...handoff, dailyReport: observe([primary, selected]) },
+      selection: undefined,
+    }),
     /only unanswered/,
   );
   await assert.rejects(followUpPilotQuestion(input), /not listed/);
   assert.deepEqual(await readdir(receipts), []);
   ids = [primary, selected];
+  await assert.rejects(
+    followUpPilotQuestion({
+      ...input,
+      readReport: async () => parsePilotDailyReport(report, "default", origin),
+    }),
+    /must be complete/,
+  );
+  assert.equal(posts, 0);
   await assert.rejects(followUpPilotQuestion(input), /another previously listed/i);
   ids = [primary];
   const result = await followUpPilotQuestion(input);
@@ -309,7 +321,20 @@ test("an operator's selected reply preserves the other unanswered item and repla
   );
   assert.deepEqual(await readdir(receipts), [`question-follow-up-${selected}.json`]);
   ids = []; // The remaining question was answered after the successful verification.
-  assert.deepEqual(await followUpPilotQuestion(input), result);
+  assert.deepEqual(
+    await followUpPilotQuestion({
+      ...input,
+      handoff: { ...handoff, dailyReport: { state: "unavailable", path, httpStatus: 503 } },
+    }),
+    result,
+  );
+  await assert.rejects(
+    followUpPilotQuestion({
+      ...input,
+      handoff: { ...handoff, dailyReport: { ...handoff.dailyReport, siteId: "other" } },
+    }),
+    assert.AssertionError,
+  );
   await assert.rejects(
     followUpPilotQuestion({
       ...input,
