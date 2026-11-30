@@ -210,8 +210,9 @@ The command opens the selected thread and checks that the same question
 is listed in a fresh report. It posts your text with the existing
 `member-one` account. One final line ending in the file is optional. The
 command checks the public reply and verifies that the selected question has
-left the preview. When both reports are complete, it also checks that the
-unanswered count fell by one and the other previously listed questions remain.
+left the preview. The receipt records the unanswered counts observed before
+and after the reply. For example, if another member posts a new question
+while you answer, both counts can be two.
 
 With more than 50 public questions, the report counts unanswered threads
 among the newest 50. An operator can select any question in its preview
@@ -223,7 +224,8 @@ works if the report was unavailable at handoff and has since recovered.
 
 On the original single-question fixture, `answer "$pilot_receipts"` still
 uses the sample database reply when both the handoff and current report are
-complete and list the recorded question as the sole unanswered item.
+complete and list the recorded question as the sole unanswered item. For this
+sample, a complete follow-up report must show zero unanswered questions.
 
 Use the same private receipt directory, question path and reply text on
 retry. The primary question keeps `question-follow-up.json`. Other

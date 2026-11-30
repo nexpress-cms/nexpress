@@ -276,7 +276,8 @@ export async function followUpPilotQuestion(input: {
     "The report predates the reply reservation.",
   );
   const after = verifiedAfter ?? current;
-  if (before.state === "complete" && after.state === "complete") {
+  // Other questions can arrive or be answered while an operator verifies an explicit selection.
+  if (!selection && after.state === "complete") {
     assert.equal(after.count, before.count - 1, "Expected one fewer unanswered question.");
     if (!verifiedAfter) {
       assert.ok(
