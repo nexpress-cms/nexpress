@@ -50,7 +50,8 @@ cp "$pilot_sources/host.ts" src/lib/community-operations-host.ts
 cp "$pilot_sources/moderation-schedule.ts" src/lib/community-operations-moderation-schedule.ts
 cp "$pilot_sources/bootstrap.ts" src/lib/bootstrap.ts
 cp "$pilot_sources/prepare.ts" "$pilot_sources/journey.ts" "$pilot_sources/daily-report.ts" \
-  "$pilot_sources/pilot-boards.ts" "$pilot_sources/question-follow-up.ts" scripts/community-operations/
+  "$pilot_sources/pilot-boards.ts" "$pilot_sources/question-follow-up.ts" \
+  "$pilot_sources/report-dismissal.ts" "$pilot_sources/receipts.ts" scripts/community-operations/
 ```
 
 Export the pilot activation and synthetic requester ID. Keep the same
@@ -244,3 +245,26 @@ If the POST response was lost before a reply ID was saved, recovery requires
 exactly one public reply that matches the reservation. If the thread is
 empty or has several replies, inspect it alongside the pending receipt.
 Rerunning the command with the same receipt never submits another reply.
+
+## Dismiss a report from the current report queue
+
+On the recorded site, open **View report JSON** in Admin Ops. The **reports**
+card shows reports that have been open for at least 24 hours. Staff with
+moderation access can open a link to review the report and its target before
+choosing dismissal.
+Copy the exact `items[].href` into `report_path` and use the original private
+receipt directory.
+
+```sh
+pnpm exec tsx scripts/community-operations/journey.ts dismiss-report "$pilot_receipts" "$report_path"
+```
+
+The pilot signs in as the configured requester and checks the selection against
+the current reports card. The existing staff API dismisses that one report.
+The command reads back the same queue row, checks the staff ID and resolution
+time, and confirms the item has left the report preview. The private
+`report-dismissal-<uuid>.json` beside the original handoff records the result.
+
+If verification is interrupted, rerun with the same directory and link.
+The command reads the queue to verify the reserved dismissal. If the report
+is still open or another staff member resolved it, inspect the row in Admin.

@@ -3,6 +3,8 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import type { NpReportWireRow } from "@nexpress/core/community-contract";
+import { dismissPilotReport } from "./community-operations/report-dismissal.js";
 import { followUpPilotQuestion } from "./community-operations/question-follow-up.js";
 import { adoptPilotBoards, pilotBuildBoardIds } from "./community-operations/pilot-boards.js";
 import {
@@ -430,3 +432,114 @@ test("a selected reply verifies and replays when other questions change and the 
 
 test("an explicit reply in a moving sample verifies the thread and replays the observed counts", (t) =>
   verifySelectedReply(t, "partial"));
+
+test("only a currently listed report can be dismissed, and a lost response is recovered from the staff queue", async (t) => {
+  const receipts = await mkdtemp(join(tmpdir(), "np-pilot-dismiss-"));
+  t.after(() => rm(receipts, { recursive: true, force: true }));
+  const siteId = "default";
+  const buildId = "build";
+  const reportId = "00000000-0000-4000-8000-000000000021";
+  const staffUserId = "staff-requester";
+  const otherId = "00000000-0000-4000-8000-000000000022";
+  const handoff = {
+    schemaVersion: "np.community-operations-pilot.v1",
+    scope: "isolated-community-pilot",
+    siteId,
+    origin,
+    buildId,
+  };
+  let listed = [otherId];
+  let row: NpReportWireRow = {
+    siteId,
+    id: reportId,
+    reporterId: "private-reporter",
+    targetType: "forum-posts",
+    targetId: "post",
+    reason: "Private report text",
+    createdAt: "2026-11-25T00:00:00.000Z",
+    resolvedAt: null,
+    resolvedByMemberId: null,
+    resolvedByUserId: null,
+    resolution: null,
+  };
+  let posts = 0;
+  const input = {
+    receipts,
+    siteId,
+    origin,
+    buildId,
+    reportId,
+    staffUserId,
+    handoff,
+    readReport: async () =>
+      parsePilotDailyReport(
+        {
+          ...report,
+          cards: [
+            ...report.cards,
+            {
+              id: "reports",
+              title: "Older unresolved reports",
+              description: "",
+              state: "complete",
+              count: listed.length,
+              items: listed.map((id) => ({
+                href: `/admin/community/reports?reportId=${id}`,
+                label: "Content report",
+              })),
+            },
+          ],
+        },
+        siteId,
+        origin,
+      ),
+    readRow: async () => row,
+    dismiss: async () => {
+      posts++;
+      row = {
+        ...row,
+        resolvedByUserId: staffUserId,
+        resolvedAt: report.asOf,
+        resolution: "dismiss",
+      };
+      throw new Error("Response lost");
+    },
+  };
+  await assert.rejects(dismissPilotReport(input), /current reports card/);
+  listed = [otherId, reportId];
+  await assert.rejects(
+    dismissPilotReport({ ...input, readReport: async () => ({ state: "unavailable", path }) }),
+    /unavailable/,
+  );
+  assert.equal(posts, 0);
+  assert.deepEqual(await readdir(receipts), []);
+  await assert.rejects(dismissPilotReport(input), /Response lost/);
+  await assert.rejects(dismissPilotReport(input), /still listed/);
+  listed = [otherId];
+  await assert.rejects(
+    dismissPilotReport({
+      ...input,
+      readRow: async () => ({ ...row, resolvedByUserId: "other-staff" }),
+    }),
+    /selected staff user/,
+  );
+  const verified = await dismissPilotReport(input);
+  assert.deepEqual(verified, {
+    siteId,
+    origin,
+    buildId,
+    reportId,
+    targetType: row.targetType,
+    targetId: row.targetId,
+    action: "dismiss",
+    state: "verified",
+    resolvedByUserId: staffUserId,
+    resolvedAt: report.asOf,
+  });
+  const pathToReceipt = join(receipts, `report-dismissal-${reportId}.json`);
+  const saved = await readFile(pathToReceipt, "utf8");
+  assert.deepEqual(JSON.parse(saved), verified);
+  assert.deepEqual(await dismissPilotReport(input), verified);
+  assert.equal(await readFile(pathToReceipt, "utf8"), saved);
+  assert.equal(posts, 1);
+});
