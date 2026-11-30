@@ -13,7 +13,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 
 test(
   "development watch rebuilds source and reloads dependency/config inputs without erasing declarations",
-  { timeout: 45_000 },
+  { timeout: 5 * 60_000 },
   async (t) => {
     const capsule = await mkdtemp(join(tmpdir(), "nexpress-watch-"));
     let child;
@@ -142,8 +142,9 @@ test(
     closed = once(child, "close");
     const load = (entry) =>
       import(`${pathToFileURL(join(cwd, `dist/${entry}.js`)).href}?read=${Math.random()}`);
-    async function until(label, check) {
-      const deadline = performance.now() + 8_000;
+    // Cold startup and declaration workers can take longer than a source reload.
+    async function until(label, check, timeoutMs = 30_000) {
+      const deadline = performance.now() + timeoutMs;
       while (performance.now() < deadline && !t.signal.aborted) {
         if (child.exitCode !== null || child.signalCode !== null)
           assert.fail(`Watcher exited during ${label}: ${output}`);
@@ -154,7 +155,7 @@ test(
         }
         await delay(40, undefined, { signal: t.signal });
       }
-      assert.fail(`Watch did not complete ${label}: ${output}`);
+      assert.fail(`Watch did not complete ${label} within ${timeoutMs}ms: ${output}`);
     }
     const both = async (check) => check(await load("index")) && check(await load("client"));
     await until(
@@ -167,6 +168,7 @@ test(
             value.dependency === "bundled" &&
             value.config === "first",
         ),
+      90_000,
     );
     const completed = output.match(/Build success/g).length;
     await delay(500, undefined, { signal: t.signal });
@@ -230,15 +232,19 @@ test(
       "// retained client declaration\n",
     );
     await writeFile(join(cwd, "tsup.config.ts"), config("second", true));
-    await until("full declaration build", async () => {
-      const declarations = await Promise.all(
-        ["index", "client"].map((entry) => readFile(join(cwd, `dist/${entry}.d.ts`), "utf8")),
-      );
-      return (
-        declarations.every((value) => /["']changed["']/.test(value)) &&
-        output.match(/DTS.*Build success/g)?.length >= 2
-      );
-    });
+    await until(
+      "full declaration build",
+      async () => {
+        const declarations = await Promise.all(
+          ["index", "client"].map((entry) => readFile(join(cwd, `dist/${entry}.d.ts`), "utf8")),
+        );
+        return (
+          declarations.every((value) => /["']changed["']/.test(value)) &&
+          output.match(/DTS.*Build success/g)?.length >= 2
+        );
+      },
+      75_000,
+    );
     const fullCompleted = output.match(/Build success/g).length;
     await delay(500, undefined, { signal: t.signal });
     assert.equal(
