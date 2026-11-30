@@ -298,7 +298,7 @@ async function verifySelectedReply(t: TestContext, coverage: "complete" | "parti
           assert.equal(body, bodyMd);
           posts++;
           visible.push(reply);
-          ids = coverage === "complete" ? ["unrelated"] : ["unrelated", "new-question"];
+          ids = ["unrelated", "new-question"];
           return reply.id;
         },
       };
@@ -343,8 +343,10 @@ async function verifySelectedReply(t: TestContext, coverage: "complete" | "parti
       /could not find the recorded reply/i,
     );
     visible.push(other);
-    await assert.rejects(followUpPilotQuestion(input), /another previously listed/i);
-    ids = [primary];
+    await assert.rejects(
+      followUpPilotQuestion({ ...input, readReport: async () => observe([selected]) }),
+      /still listed as unanswered/,
+    );
   } else {
     // A retry can finish while the original HTTP response is still in flight.
     let recoveredReceipt: string | undefined;
@@ -375,18 +377,11 @@ async function verifySelectedReply(t: TestContext, coverage: "complete" | "parti
   const result = await followUpPilotQuestion(input);
   assert.deepEqual(
     [result.questionId, result.replyId, result.before.count, result.after.count],
-    [selected, reply.id, 2, coverage === "complete" ? 1 : 2],
+    [selected, reply.id, 2, 2],
   );
   assert.equal(result.before.state, coverage);
   assert.equal(result.after.state, coverage);
   assert.deepEqual(await readdir(receipts), [receipt]);
-  if (coverage === "complete") {
-    // Older verified receipts stored counts without coverage.
-    const legacy = JSON.parse(await readFile(join(receipts, receipt), "utf8"));
-    delete legacy.before.state;
-    delete legacy.after.state;
-    await writeFile(join(receipts, receipt), JSON.stringify(legacy));
-  }
   const replay = (comments: (typeof reply)[]) =>
     followUpPilotQuestion({
       ...input,
@@ -418,10 +413,19 @@ async function verifySelectedReply(t: TestContext, coverage: "complete" | "parti
     }),
     /differs from the reservation/,
   );
+  if (coverage === "complete") {
+    // Older verified receipts stored counts without coverage.
+    const legacy = JSON.parse(await readFile(join(receipts, receipt), "utf8"));
+    delete legacy.before.state;
+    delete legacy.after.state;
+    legacy.after.count = 1;
+    await writeFile(join(receipts, receipt), JSON.stringify(legacy));
+    assert.deepEqual((await replay([reply])).after, { ...result.after, count: 1 });
+  }
   assert.equal(posts, 1);
 }
 
-test("a question posted after handoff can be selected from the live report and retried once answered", (t) =>
+test("a selected reply verifies and replays when other questions change and the complete count stays at two", (t) =>
   verifySelectedReply(t, "complete"));
 
 test("an explicit reply in a moving sample verifies the thread and replays the observed counts", (t) =>
