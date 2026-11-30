@@ -18,8 +18,9 @@ import {
   npRequireCommentListWire,
   npRequireCommentWireRow,
   npRequireReportWireRow,
+  npRequireModerationReportPageWire,
 } from "@nexpress/core/community-contract";
-import { npRequireMemberSelf } from "@nexpress/core/auth-contract";
+import { npRequireMemberSelf, npRequireStaffSessionUser } from "@nexpress/core/auth-contract";
 import { npCreateEmptyRichTextContent } from "@nexpress/core/fields";
 import { getSiteById } from "@nexpress/core/sites";
 import { and, asc, count, eq, inArray, sql } from "drizzle-orm";
@@ -29,6 +30,7 @@ import {
   communityPilotUnchangedLog,
   communityPilotWindowMs,
 } from "../../src/lib/community-operations-moderation-schedule.js";
+import { dismissPilotReport } from "./report-dismissal.js";
 import { followUpPilotQuestion } from "./question-follow-up.js";
 import { readPilotDailyReport } from "./daily-report.js";
 
@@ -40,13 +42,16 @@ if (
   !password ||
   !configuredOrigin ||
   !communityPilot ||
-  !["record", "finish", "answer"].includes(phase) ||
-  (args.length > 0 &&
-    !(phase === "record" && args.length === 1 && args[0] === "--two-questions") &&
-    !(phase === "answer" && args.length === 2))
+  !(
+    (phase === "record" &&
+      (args.length === 0 || (args.length === 1 && args[0] === "--two-questions"))) ||
+    (phase === "finish" && args.length === 0) ||
+    (phase === "answer" && (args.length === 0 || args.length === 2)) ||
+    (phase === "dismiss-report" && args.length === 1)
+  )
 ) {
   throw new Error(
-    "Use the configured pilot with record <directory> [--two-questions], finish <directory>, or answer <directory> [<question-path> <reply-file>].",
+    "Use the configured pilot with record <directory> [--two-questions], finish <directory>, answer <directory> [<question-path> <reply-file>], or dismiss-report <directory> <report-path>.",
   );
 }
 const origin = configuredOrigin;
@@ -287,6 +292,43 @@ try {
       windowStartedAt,
     });
     console.log("One report and five original comment observations recorded.");
+  } else if (phase === "dismiss-report") {
+    const prefix = "/admin/community/reports?reportId=";
+    assert.ok(args[0].startsWith(prefix), "Select a report path from the current daily report.");
+    const reportId = uuid(args[0].slice(prefix.length));
+    const handoff = await readReceipt("operations-handoff.json");
+    const requester = await login("requester", false);
+    const staff = npRequireStaffSessionUser((await readData("/api/auth/me", requester)).user);
+    assert.equal(staff.id, process.env.NP_COMMUNITY_PILOT_STAFF_ID);
+    const result = await dismissPilotReport({
+      siteId,
+      origin,
+      buildId,
+      receipts,
+      reportId,
+      staffUserId: staff.id,
+      handoff,
+      readReport: () => readPilotDailyReport(siteId, origin, (path) => request(path, requester)),
+      readRow: async () => {
+        const page = npRequireModerationReportPageWire(
+          await readData(`/api/admin/community/reports?reportId=${reportId}&status=all`, requester),
+        );
+        assert.ok(
+          page.totalDocs === 1 && page.docs.length === 1,
+          "The selected report is missing from the queue.",
+        );
+        return page.docs[0];
+      },
+      dismiss: async () =>
+        npRequireReportWireRow(
+          await readData(`/api/admin/community/reports/${reportId}/resolve`, requester, {
+            action: "dismiss",
+          }),
+        ),
+    });
+    console.log(
+      `Verified dismissal of report ${result.reportId} by ${result.resolvedByUserId} at ${result.resolvedAt}.`,
+    );
   } else if (phase === "answer") {
     const saved = await readReceipt("recorded.json");
     assert.deepEqual([saved.siteId, saved.origin, saved.buildId], [siteId, origin, buildId]);
@@ -548,7 +590,7 @@ try {
       dailyReport,
       nextAction:
         dailyReport.state === "available"
-          ? "Review the two verified decisions in Agent Studio. Open the current daily report to choose an unanswered question. Run journey.ts answer with this receipt directory, its question path and a reply file. Follow the report links to check sources with incomplete coverage."
+          ? "Review the two verified decisions in Agent Studio. Open the current daily report to choose an unanswered question. Run journey.ts answer with this receipt directory, its question path and a reply file. Review older unresolved reports in the queue. To dismiss one, run journey.ts dismiss-report with this receipt directory and the selected report path. Follow the report links to check sources with incomplete coverage."
           : "Review the two verified decisions in Agent Studio. Open the daily report path with a staff session to check remaining work.",
       reports: reports.length,
       reportEventId: reportEvidence.eventId,

@@ -1,19 +1,15 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import { readFile, rename, rm, writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { NpCommentListWire } from "@nexpress/core/community-contract";
 import { parsePilotDailyReport, type readPilotDailyReport } from "./daily-report.js";
+import { readReceipt, receiptObject, replaceReceipt } from "./receipts.js";
 
 const member = "member-one";
 const sampleReply =
   "테스트 전용 데이터베이스를 준비하고 프로젝트의 DATABASE_URL이 그곳을 가리키는지 확인한 뒤 pnpm db:migrate를 실행하세요.";
 
 type Report = Awaited<ReturnType<typeof readPilotDailyReport>>;
-
-function receiptObject(value: unknown): asserts value is Record<string, unknown> {
-  assert.ok(value && typeof value === "object" && !Array.isArray(value), "Invalid pilot receipt.");
-}
 
 function questions(report: Report) {
   assert.ok(report.state === "available", "The daily report is unavailable.");
@@ -66,30 +62,6 @@ function observation(value: unknown) {
   // Receipts written before sampled questions were supported always used complete reports.
   assert.ok(value.state === undefined || value.state === "complete", "Invalid question coverage.");
   return { ...counts, state: "complete" as const };
-}
-
-async function readReceipt(path: string) {
-  const contents = await readFile(path, "utf8").catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") throw error;
-    return undefined;
-  });
-  if (contents === undefined) return undefined;
-  const receipt: unknown = JSON.parse(contents);
-  receiptObject(receipt);
-  return receipt;
-}
-
-async function replaceReceipt(path: string, receipt: Record<string, unknown>) {
-  const temporary = `${path}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(temporary, JSON.stringify(receipt, null, 2) + "\n", {
-      mode: 0o600,
-      flag: "wx",
-    });
-    await rename(temporary, path);
-  } finally {
-    await rm(temporary, { force: true });
-  }
 }
 
 async function readReservedReply(
