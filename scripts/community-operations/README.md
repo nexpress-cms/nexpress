@@ -157,10 +157,11 @@ pnpm exec tsx scripts/community-operations/journey.ts finish "$pilot_receipts"
 origin, local build ID, board IDs and source, moderated thread, separate unanswered question, report,
 target, and detector window to `recorded.json`.
 Run it once per fresh fixture. The private lock prevents a second recording.
-`finish` starts in a separate process. It checks the same deployment and exact
-report and waits for the real detector window to close. With scheduled
-collection, it waits for two distinct Worker job logs recording the initial
-collection and a subsequent unchanged-window skip. With the manual pilot
+`finish` starts in a separate process. It checks the deployment, looks up the recorded
+report ID on that site, and verifies its target and detector window. Reports
+from earlier windows can remain open in the queue throughout handoff. Once the
+window closes, `finish` waits in scheduled mode for two distinct Worker job logs
+recording the initial collection and a subsequent unchanged-window skip. With the manual pilot
 configuration, it invokes the collector and verifies the replay directly.
 Both modes check that the report appears in the Incident's evidence and the
 Admin feed has one matching notification.

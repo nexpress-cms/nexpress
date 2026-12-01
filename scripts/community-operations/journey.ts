@@ -398,9 +398,8 @@ try {
         createdAt: npReports.createdAt,
       })
       .from(npReports)
-      .where(eq(npReports.siteId, siteId))
-      .limit(2);
-    assert.equal(reports.length, 1, "Expected exactly one original site report.");
+      .where(and(eq(npReports.siteId, siteId), eq(npReports.id, reportId)));
+    assert.equal(reports.length, 1, "The recorded report is missing from this site.");
     assert.deepEqual(
       [reports[0].id, reports[0].targetId, reports[0].targetType],
       [reportId, targetId, "comment"],
