@@ -260,17 +260,19 @@ describe.skipIf(skipIfNoTestDb())("forum board member policy", () => {
       await adapter.startProducer();
       const queue = "content.afterSave";
       await adapter.getBoss().createQueue(queue);
-      const payload = {
+      await adapter.getBoss().createQueue("content.afterDelete");
+      const target = {
         siteId: "default",
         collection: "forum-posts",
         documentId: postId,
-        operation: "create",
         userId: null,
         memberId: author.memberId,
       };
+      const payload = { ...target, operation: "create" };
       const queued = await db.execute(sql`
         insert into pgboss.job (name, state, created_on, start_after, data) values
           (${queue}, 'created', now()-interval '25 minutes', now()-interval '20 minutes', ${JSON.stringify(payload)}::jsonb),
+          ('content.afterDelete', 'retry', now()-interval '25 minutes', now()-interval '20 minutes', ${JSON.stringify(target)}::jsonb),
           (${queue}, 'created', now(), now()+interval '30 minutes', ${JSON.stringify(payload)}::jsonb),
           (${queue}, 'retry', now()-interval '25 minutes', now()-interval '20 minutes', ${JSON.stringify({ ...payload, siteId: "other" })}::jsonb)
         returning id`);
@@ -302,8 +304,11 @@ describe.skipIf(skipIfNoTestDb())("forum board member policy", () => {
         {
           id: "jobs",
           state: "complete",
-          count: 1,
-          items: [{ href: "/admin/jobs?name=content.afterSave" }],
+          count: 2,
+          items: [
+            { href: "/admin/jobs?name=content.afterDelete", count: 1 },
+            { href: "/admin/jobs?name=content.afterSave", count: 1 },
+          ],
         },
       ]);
       const otherSite = "daily-ops-private";
@@ -320,7 +325,7 @@ describe.skipIf(skipIfNoTestDb())("forum board member policy", () => {
           cards: [
             { id: "questions", state: "unavailable", count: null },
             { id: "reports", state: "complete", count: 0 },
-            { id: "jobs", state: "complete", count: 0 },
+            { id: "jobs", state: "complete", count: 0, items: [] },
           ],
         },
       });
@@ -368,7 +373,12 @@ describe.skipIf(skipIfNoTestDb())("forum board member policy", () => {
         cards: [
           { id: "questions", state: "complete", count: 0 },
           { id: "reports", state: "complete", count: 0 },
-          { id: "jobs", state: "complete", count: 0 },
+          {
+            id: "jobs",
+            state: "complete",
+            count: 1,
+            items: [{ href: "/admin/jobs?name=content.afterDelete", count: 1 }],
+          },
         ],
       });
       // The 50 newest questions are answered. An older question lies outside the sample.

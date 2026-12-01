@@ -48,6 +48,7 @@ import {
 import { createReceipt, readReceipt as readOptionalReceipt } from "./receipts.js";
 import { finishPlanKey, readFinishRecovery, reviewFinishPlan } from "./finish-recovery.js";
 import { dismissPilotReport } from "./report-dismissal.js";
+import { checkPilotQueue } from "./queue-follow-up.js";
 import { followUpPilotQuestion } from "./question-follow-up.js";
 import { readPilotDailyReport } from "./daily-report.js";
 
@@ -64,11 +65,11 @@ if (
       (args.length === 0 || (args.length === 1 && args[0] === "--two-questions"))) ||
     (phase === "finish" && args.length === 0) ||
     (phase === "answer" && (args.length === 0 || args.length === 2)) ||
-    (phase === "dismiss-report" && args.length === 1)
+    ((phase === "dismiss-report" || phase === "check-queue") && args.length === 1)
   )
 ) {
   throw new Error(
-    "Use the configured pilot with record <directory> [--two-questions], finish <directory>, answer <directory> [<question-path> <reply-file>], or dismiss-report <directory> <report-path>.",
+    "Use the configured pilot with record <directory> [--two-questions], finish <directory>, answer <directory> [<question-path> <reply-file>], dismiss-report <directory> <report-path>, or check-queue <directory> <queue-path>.",
   );
 }
 const origin = configuredOrigin;
@@ -269,7 +270,8 @@ try {
     deployed?.settings.siteUrl && new URL(deployed.settings.siteUrl).origin === origin,
     "Site identity does not match the deployment.",
   );
-  assert.equal((await request("/api/health/ready")).status, 200);
+  // Queue readiness may itself be degraded when staff need the report's unavailable state.
+  if (phase !== "check-queue") assert.equal((await request("/api/health/ready")).status, 200);
   const buildId = (await readFile(".next/BUILD_ID", "utf8")).trim();
   assert.ok(buildId);
 
@@ -380,6 +382,27 @@ try {
       windowStartedAt,
     });
     console.log("One report and five original comment observations recorded.");
+  } else if (phase === "check-queue") {
+    const handoff = await readReceipt("operations-handoff.json");
+    const requester = await login("requester", false);
+    const { result, path } = await checkPilotQueue({
+      siteId,
+      origin,
+      buildId,
+      receipts,
+      handoff,
+      href: args[0],
+      readReport: () => readPilotDailyReport(siteId, origin, (path) => request(path, requester)),
+    });
+    const describe = (observation: typeof result.after) => {
+      if (observation.count === null) return "unavailable";
+      return observation.coverage === "partial"
+        ? `at least ${observation.count} (partial)`
+        : String(observation.count);
+    };
+    console.log(
+      `${result.subject.queue} — ${result.state}. Baseline ${describe(result.before)}. Current observation ${describe(result.after)} (${result.after.asOf ?? "report time unavailable"}). Saved ${path}`,
+    );
   } else if (phase === "dismiss-report") {
     const prefix = "/admin/community/reports?reportId=";
     assert.ok(args[0].startsWith(prefix), "Select a report path from the current daily report.");
@@ -868,7 +891,7 @@ try {
           dailyReport,
           nextAction:
             dailyReport.state === "available"
-              ? "Review the two verified decisions in Agent Studio. Open the current daily report to choose an unanswered question. Run journey.ts answer with this receipt directory, its question path and a reply file. Review older unresolved reports in the queue. To dismiss one, run journey.ts dismiss-report with this receipt directory and the selected report path. Follow the report links to check sources with incomplete coverage."
+              ? "Review the two verified decisions in Agent Studio. Open the current daily report to choose an unanswered question. Run journey.ts answer with this receipt directory, its question path and a reply file. Review older unresolved reports in the queue. To dismiss one, run journey.ts dismiss-report with this receipt directory and the selected report path. To recheck a delayed queue, run journey.ts check-queue with this receipt directory and the selected Jobs link. Follow the report links to check sources with incomplete coverage."
               : "Review the two verified decisions in Agent Studio. Open the daily report path with a staff session to check remaining work.",
         });
       } catch (error) {

@@ -1068,6 +1068,12 @@ export function buildSpec(activePluginIds?: ReadonlySet<string>): OpenApiSchema 
                     href: { type: "string" },
                     label: { type: "string" },
                     time: { type: "string", format: "date-time" },
+                    count: {
+                      type: "integer",
+                      minimum: 1,
+                      description:
+                        "Observed delayed jobs in this queue. A partial Jobs card gives a lower bound.",
+                    },
                   },
                 },
               },
