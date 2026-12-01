@@ -36,7 +36,16 @@ function card(value: unknown, origin: string) {
       items: items.map((item: unknown) => {
         object(item);
         assert.ok(item.time === undefined || typeof item.time === "string");
-        return { ...link(item, origin), ...(item.time !== undefined && { time: item.time }) };
+        const count = id === "jobs" ? item.count : undefined;
+        assert.ok(
+          count === undefined ||
+            (typeof count === "number" && Number.isSafeInteger(count) && count > 0),
+        );
+        return {
+          ...link(item, origin),
+          ...(item.time !== undefined && { time: item.time }),
+          ...(count !== undefined && { count }),
+        };
       }),
     }),
     ...(value.link !== undefined && { link: link(value.link, origin) }),

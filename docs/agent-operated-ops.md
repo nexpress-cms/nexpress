@@ -254,6 +254,9 @@ The response includes `schemaVersion` (`np.community-daily-ops.v1`), `siteId`,
 Each card has a machine-readable `state`. A `complete` count can be zero,
 a `partial` count is a lower bound, and an `unavailable` count is `null`.
 Clients can follow the optional `items` and `link` fields to investigate.
+Each listed Jobs queue includes its observed delayed-job count in `items[].count`.
+On a partial card, the count describes the inspected sample. Older responses
+can omit the per-queue count.
 The endpoint requires `admin.manage` on the active site and includes the
 reports card only with `community.moderate`. An unauthenticated request
 returns HTTP 401 and insufficient site access returns HTTP 403.

@@ -9,7 +9,7 @@ type DailyOpsCard = {
   id: "questions" | "reports" | "jobs";
   title: string;
   description: string;
-  items?: { href: string; label: string; time?: string }[];
+  items?: { href: string; label: string; time?: string; count?: number }[];
   link?: { href: string; label: string };
 } & ({ state: "complete" | "partial"; count: number } | { state: "unavailable"; count: null });
 
@@ -110,6 +110,7 @@ async function jobsCard(siteId: string): Promise<DailyOpsCard> {
         items: jobs.delayedReadyQueues.map(({ name, count }) => ({
           href: `/admin/jobs?name=${encodeURIComponent(name)}`,
           label: `${name} (${count.toString()})`,
+          count,
         })),
         link,
       };
