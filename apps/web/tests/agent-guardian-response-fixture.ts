@@ -24,6 +24,24 @@ import type { NpAgentAdminActorV1 } from "../../../packages/core/src/agent/admin
 import type { NpAgentGuardianResponseOperationV1 } from "../../../packages/core/src/agent-contract/guardian-response-contract.js";
 import { getTestDb, seedUser } from "./harness.js";
 
+export function guardianResponseGate() {
+  let enter!: () => void, release!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    enter = resolve;
+  });
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return {
+    entered,
+    release,
+    wait: async () => {
+      enter();
+      await released;
+    },
+  };
+}
+
 export async function guardianResponseFixture(
   wrapAdapter?: (adapter: NpAgentRestrictionAdapter) => NpAgentRestrictionAdapter,
 ) {

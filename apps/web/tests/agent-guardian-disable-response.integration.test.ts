@@ -10,7 +10,10 @@ import {
   npAgentRestrictionEnforcements,
 } from "../../../packages/core/src/db/schema/agent.js";
 import { npSessions } from "../../../packages/core/src/db/schema/system.js";
-import { guardianResponseFixture } from "./agent-guardian-response-fixture.js";
+import {
+  guardianResponseFixture,
+  guardianResponseGate as gate,
+} from "./agent-guardian-response-fixture.js";
 import {
   closeTestDb,
   ensureMigrated,
@@ -19,23 +22,6 @@ import {
   truncateAll,
 } from "./harness.js";
 
-function gate() {
-  let enter!: () => void, release!: () => void;
-  const entered = new Promise<void>((resolve) => {
-    enter = resolve;
-  });
-  const released = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  return {
-    entered,
-    release,
-    wait: async () => {
-      enter();
-      await released;
-    },
-  };
-}
 async function setup() {
   const state: {
     probe: ReturnType<typeof gate> | null;
