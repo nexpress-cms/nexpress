@@ -20,7 +20,8 @@ points to a new private directory outside the project.
 
 To exercise the daily report, the app needs the
 [GET route wrapper](../../packages/cli/templates/snapshot/src/app/api/admin/ops/community-daily-report/route.ts)
-and a matching framework build. For a local run before that bundle is published,
+and a matching framework build. The handoff also uses the comment report source key
+exported by that build of `@nexpress/core/agents`. For a local run before publication,
 use `apps/web` in a disposable, built workspace as the project directory.
 Its standalone entry point is `.next/standalone/apps/web/server.js`, with the
 asset links below placed under `.next/standalone/apps/web/`.
@@ -163,8 +164,11 @@ from earlier windows can remain open in the queue throughout handoff. Once the
 window closes, `finish` waits in scheduled mode for two distinct Worker job logs
 recording the initial collection and a subsequent unchanged-window skip. With the manual pilot
 configuration, it invokes the collector and verifies the replay directly.
-Both modes check that the report appears in the Incident's evidence and the
-Admin feed has one matching notification.
+Both modes match the recorded report's source event against the Incidents from
+that collection. Other reports and Incidents can share the window. Handoff
+requires exactly one matching Incident, its actionable report evidence, and
+one opening notification in the Admin feed. If the source is missing or maps
+to multiple Incidents, review the window before taking action.
 
 The two fixture staff accounts exercise the real approval, quarantine, and restore
 handlers. Each action checks self-approval rejection, separate approval, and an

@@ -149,6 +149,7 @@ export * from "./evaluation-report-files.js";
 export * from "./moderator-proposal-evaluation-fixtures.js";
 
 export {
+  npAgentModeratorCommentReportSourceKeyV1,
   createAgentModeratorCommentReportObserverV1,
   createAgentModeratorCommentReportCollectorV1,
   npResolveAgentModeratorCommentReportEvidenceV1,
