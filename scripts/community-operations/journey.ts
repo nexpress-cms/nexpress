@@ -37,6 +37,7 @@ import {
 } from "@nexpress/core/community-contract";
 import { npRequireMemberSelf, npRequireStaffSessionUser } from "@nexpress/core/auth-contract";
 import { npCreateEmptyRichTextContent } from "@nexpress/core/fields";
+import { NP_OPERATOR_SITE_JOB_QUEUES_V1 } from "@nexpress/core/jobs";
 import { getSiteById } from "@nexpress/core/sites";
 import { and, asc, count, desc, eq, gt, inArray, lte, ne, sql } from "drizzle-orm";
 import { communityPilot, ensureFor, getDb, shutdownBootstrap } from "../../src/lib/bootstrap.js";
@@ -386,6 +387,7 @@ try {
     const handoff = await readReceipt("operations-handoff.json");
     const requester = await login("requester", false);
     const { result, path } = await checkPilotQueue({
+      siteJobQueues: NP_OPERATOR_SITE_JOB_QUEUES_V1,
       siteId,
       origin,
       buildId,

@@ -57,6 +57,7 @@ test("concurrent plan reservations publish one complete private receipt", async 
   assert.deepEqual(await readdir(dir), ["plan.json"]);
 });
 
+const siteJobQueues = ["content.afterSave", "content.afterDelete"];
 const queueHref = "/admin/jobs?name=content.afterSave";
 function queueReport(
   asOf: string,
@@ -99,6 +100,7 @@ test("a legacy handoff queue is cleared only by a complete same-site observation
     siteId: report.siteId,
     buildId: "pilot",
     href: queueHref,
+    siteJobQueues,
   };
   const time = "2026-11-27T01:45:00.000Z";
   const check = (data: Awaited<ReturnType<typeof readPilotDailyReport>>) =>
@@ -142,6 +144,7 @@ test("a queue first observed after handoff keeps its partial baseline across con
     buildId: "pilot",
     siteId: report.siteId,
     href: queueHref,
+    siteJobQueues,
   };
   const empty = () => Promise.resolve(queueReport(report.asOf, "complete", 0, []));
   await assert.rejects(checkPilotQueue({ ...args, readReport: empty }), /Select a delayed queue/);

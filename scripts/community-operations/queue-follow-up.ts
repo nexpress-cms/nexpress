@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { NP_OPERATOR_SITE_JOB_QUEUES_V1 } from "@nexpress/core/jobs";
 import { parsePilotDailyReport, type readPilotDailyReport } from "./daily-report.js";
 import { createReceipt, readReceipt, receiptObject } from "./receipts.js";
 
@@ -13,15 +12,20 @@ type Observation = {
   count: number | null;
 };
 
-function queueFromLink(href: string) {
-  const queue = NP_OPERATOR_SITE_JOB_QUEUES_V1.find(
+function queueFromLink(href: string, siteJobQueues: readonly string[]) {
+  const queue = siteJobQueues.find(
     (name) => href === `/admin/jobs?name=${encodeURIComponent(name)}`,
   );
   assert.ok(queue, "Select a queue link from the daily report's delayed jobs card.");
   return queue;
 }
 
-function observeQueue(report: DailyReport, siteId: string, href: string): Observation {
+function observeQueue(
+  report: DailyReport,
+  siteId: string,
+  href: string,
+  siteJobQueues: readonly string[],
+): Observation {
   if (report.state !== "available") return { asOf: null, coverage: "unavailable", count: null };
   assert.equal(report.siteId, siteId);
   const card = report.cards.find((card) => card.id === "jobs");
@@ -32,7 +36,7 @@ function observeQueue(report: DailyReport, siteId: string, href: string): Observ
   const counts = new Map<string, number>();
   let total = 0;
   for (const item of card.items) {
-    const name = queueFromLink(item.href);
+    const name = queueFromLink(item.href, siteJobQueues);
     let count = item.count;
     if (count === undefined) {
       // Older v1 reports put the queue count only in this exact label.
@@ -50,6 +54,7 @@ function observeQueue(report: DailyReport, siteId: string, href: string): Observ
 
 export async function checkPilotQueue(input: {
   receipts: string;
+  siteJobQueues: readonly string[];
   siteId: string;
   origin: string;
   buildId: string;
@@ -57,16 +62,16 @@ export async function checkPilotQueue(input: {
   handoff: Record<string, unknown>;
   readReport: () => Promise<DailyReport>;
 }) {
-  const { siteId, origin, buildId, href, handoff } = input;
+  const { siteId, origin, buildId, href, handoff, siteJobQueues } = input;
   assert.equal(handoff.schemaVersion, "np.community-operations-pilot.v1");
   assert.equal(handoff.scope, "isolated-community-pilot");
   assert.deepEqual([handoff.siteId, handoff.origin, handoff.buildId], [siteId, origin, buildId]);
-  const queue = queueFromLink(href);
+  const queue = queueFromLink(href, siteJobQueues);
   const subject = { siteId, origin, buildId, queue, href };
   const dir = join(input.receipts, `queue-follow-up-${queue}`);
   const firstPath = join(dir, "first.json");
   const first = await readReceipt(firstPath);
-  const after = observeQueue(await input.readReport(), siteId, href);
+  const after = observeQueue(await input.readReport(), siteId, href, siteJobQueues);
   const checkedAt = new Date().toISOString();
 
   function comparison(before: Observation) {
@@ -122,7 +127,12 @@ export async function checkPilotQueue(input: {
   if (snapshot !== undefined) {
     receiptObject(snapshot);
     if (snapshot.state === "available") {
-      const original = observeQueue(parsePilotDailyReport(snapshot, siteId, origin), siteId, href);
+      const original = observeQueue(
+        parsePilotDailyReport(snapshot, siteId, origin),
+        siteId,
+        href,
+        siteJobQueues,
+      );
       if (original.count !== null && original.count > 0) before = original;
     } else assert.equal(snapshot.state, "unavailable");
   }
