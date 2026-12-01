@@ -51,7 +51,7 @@ cp "$pilot_sources/host.ts" src/lib/community-operations-host.ts
 cp "$pilot_sources/moderation-schedule.ts" src/lib/community-operations-moderation-schedule.ts
 cp "$pilot_sources/bootstrap.ts" src/lib/bootstrap.ts
 cp "$pilot_sources/prepare.ts" "$pilot_sources/journey.ts" "$pilot_sources/daily-report.ts" \
-  "$pilot_sources/pilot-boards.ts" "$pilot_sources/question-follow-up.ts" \
+  "$pilot_sources/pilot-boards.ts" "$pilot_sources/pilot-http.ts" "$pilot_sources/question-follow-up.ts" \
   "$pilot_sources/report-dismissal.ts" "$pilot_sources/finish-recovery.ts" \
   "$pilot_sources/queue-follow-up.ts" "$pilot_sources/shift-summary.ts" "$pilot_sources/receipts.ts" scripts/community-operations/
 ```
@@ -228,6 +228,24 @@ has no recorded time. A later unavailable queue check supersedes an earlier
 clear result. Open the live daily report for changes since these observations.
 If a receipt is unreadable or belongs to another deployment, the command exits
 with the filename so the operator can check the directory.
+
+At the start of a shift, run the same command from the deployed pilot project
+with its configured `SITE_URL`, `NP_COMMUNITY_OPERATIONS_PILOT=1`, and fixture
+password. Start the local web server first.
+
+```sh
+pnpm exec tsx scripts/community-operations/shift-summary.ts "$pilot_receipts" --live
+```
+
+Live mode checks the handoff site, origin and local build ID, signs in as the
+pilot requester, and reads the staff daily report once. **Listed in current
+preview** shows which links have appeared since the handoff preview and the
+last recorded action for each. A newly listed link can belong to older work.
+**Needs confirmation** keeps earlier items that dropped out of the preview,
+and identifies partial, unavailable or truncated coverage. When the read fails,
+or a report predates the recorded evidence, the output keeps the historical
+result and marks the current status unconfirmed. Both modes print to standard
+output and leave the receipts intact.
 
 ## Answer a question from the current report
 

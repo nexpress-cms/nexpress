@@ -1,12 +1,26 @@
 import assert from "node:assert/strict";
-import { lstat, readdir } from "node:fs/promises";
+import { lstat, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { parsePilotDailyReport } from "./daily-report.js";
+import { createPilotHttpClient } from "./pilot-http.js";
+import { parsePilotDailyReport, readPilotDailyReport } from "./daily-report.js";
 import { queueDelayState } from "./queue-follow-up.js";
 import { readReceipt, receiptObject } from "./receipts.js";
 
 type Receipt = Record<string, unknown>;
-type Row = { href: string; verified: boolean; detail: string };
+type Report = ReturnType<typeof parsePilotDailyReport>;
+type Card = Report["cards"][number];
+type Row = {
+  card: Card["id"];
+  href: string;
+  verified: boolean;
+  detail: string;
+  observedAt?: string;
+};
+
+function cardCount(card: Card) {
+  if (card.count === null) return "unknown";
+  return `${card.state === "partial" ? "at least " : ""}${card.count}`;
+}
 
 function timestamp(value: unknown) {
   assert.ok(typeof value === "string" && Number.isFinite(Date.parse(value)));
@@ -59,16 +73,30 @@ function actionRow(name: string, data: Receipt, handoff: Receipt): Row {
     receiptObject(observation);
     if (verified) assert.ok(typeof data.replyId === "string" && data.replyId);
     const detail = verified ? "reply verified" : "reply pending verification";
-    return { href, verified, detail: `${detail} · report at ${timestamp(observation.asOf)}` };
+    const observedAt = timestamp(observation.asOf);
+    return {
+      card: "questions",
+      href,
+      verified,
+      observedAt,
+      detail: `${detail} · report at ${observedAt}`,
+    };
   }
   const report = id(data.reportId);
   assert.ok(name === `report-dismissal-${report}.json` && data.action === "dismiss");
   const staff = verified ? data.resolvedByUserId : data.requestedByUserId;
   assert.ok(typeof staff === "string" && staff);
-  const detail = verified
-    ? `dismissed · resolved at ${timestamp(data.resolvedAt)}`
+  const observedAt = verified ? timestamp(data.resolvedAt) : undefined;
+  const detail = observedAt
+    ? `dismissed · resolved at ${observedAt}`
     : "dismissal pending verification · time unrecorded";
-  return { href: `/admin/community/reports?reportId=${report}`, verified, detail };
+  return {
+    card: "reports",
+    href: `/admin/community/reports?reportId=${report}`,
+    verified,
+    observedAt,
+    detail,
+  };
 }
 
 async function latestQueue(dir: string, name: string, handoff: Receipt): Promise<Row> {
@@ -96,21 +124,33 @@ async function latestQueue(dir: string, name: string, handoff: Receipt): Promise
         const outcome = queueDelayState({ count, coverage });
         assert.ok(state === outcome);
         const observedAt =
-          asOf === null && coverage === "unavailable" ? "unrecorded" : timestamp(asOf);
+          asOf === null && coverage === "unavailable" ? undefined : timestamp(asOf);
         const quantity =
           count === null
             ? "count unknown"
             : `${coverage === "partial" ? "at least " : ""}${count} delayed`;
         const time = timestamp(checkedAt);
-        const detail = `${outcome} · ${quantity} (${coverage}) · report time ${observedAt} · checked at ${time}`;
-        return { checkedAt: time, row: { href, verified: outcome === "cleared", detail } };
+        const detail = `${outcome} · ${quantity} (${coverage}) · report time ${observedAt ?? "unrecorded"} · checked at ${time}`;
+        const row: Row = {
+          card: "jobs",
+          href,
+          verified: outcome === "cleared",
+          observedAt,
+          detail,
+        };
+        return { checkedAt: time, row };
       },
     );
     // Concurrent readers can finish in the same millisecond. UUIDs do not order their observations.
     if (!latest || check.checkedAt > latest.checkedAt) latest = check;
     else if (check.checkedAt === latest.checkedAt && check.row.detail !== latest.row.detail) {
       latest.row = {
+        card: "jobs",
         href,
+        observedAt: [latest.row.observedAt, check.row.observedAt]
+          .filter((at) => at !== undefined)
+          .sort()
+          .at(-1),
         verified: false,
         detail: `conflicting checks at ${check.checkedAt} · recheck queue`,
       };
@@ -135,15 +175,14 @@ function startShift(data: Receipt) {
     `Recorded handoff for ${JSON.stringify(siteId)} at ${origin} (build ${JSON.stringify(buildId)})`,
   );
   if (dailyReport !== undefined) receiptObject(dailyReport);
-  if (dailyReport?.state === "available") {
-    const report = parsePilotDailyReport(dailyReport, siteId, origin);
+  const report =
+    dailyReport?.state === "available"
+      ? parsePilotDailyReport(dailyReport, siteId, origin)
+      : undefined;
+  if (report) {
     lines.push(`Daily report at ${timestamp(report.asOf)}`);
     for (const card of report.cards) {
-      const count =
-        card.count === null
-          ? "unknown"
-          : `${card.state === "partial" ? "at least " : ""}${card.count}`;
-      lines.push(`  ${card.id}: ${count} (${card.state})`);
+      lines.push(`  ${card.id}: ${cardCount(card)} (${card.state})`);
       const items = card.items ?? [];
       if (card.state !== "complete") {
         coverageNotes.push(
@@ -156,7 +195,9 @@ function startShift(data: Receipt) {
       }
       for (const { href } of items) {
         rows.set(href, {
+          card: card.id,
           href,
+          observedAt: report.asOf,
           verified: false,
           detail: `no follow-up recorded · listed at ${timestamp(report.asOf)}`,
         });
@@ -169,22 +210,140 @@ function startShift(data: Receipt) {
     );
   }
   if (data.reportId !== undefined || data.reportResolvedAt !== undefined) {
+    const observedAt = timestamp(data.reportResolvedAt);
     const href = `/admin/community/reports?reportId=${id(data.reportId)}`;
     rows.set(href, {
+      card: "reports",
       href,
+      observedAt,
       verified: true,
-      detail: `dismissed at handoff · resolved at ${timestamp(data.reportResolvedAt)}`,
+      detail: `dismissed at handoff · resolved at ${observedAt}`,
     });
   }
-  return { rows, lines, coverageNotes, handoff: data };
+  return { rows, lines, coverageNotes, handoff: data, siteId, origin, buildId, report };
 }
 
-async function shiftSummary(dir: string) {
-  const { rows, lines, coverageNotes, handoff } = await fromReceipt(
-    dir,
-    "operations-handoff.json",
-    startShift,
+async function readCurrentReport({ siteId, origin, buildId }: ReturnType<typeof startShift>) {
+  const configuredOrigin = process.env.SITE_URL;
+  const password = process.env.NP_COMMUNITY_PILOT_PASSWORD;
+  assert.ok(
+    process.env.NP_COMMUNITY_OPERATIONS_PILOT === "1" && password,
+    "Configure the pilot requester for a live comparison.",
   );
+  assert.ok(
+    siteId === "default" && configuredOrigin === origin,
+    "The handoff does not match the configured pilot site.",
+  );
+  const deployedBuild = (await readFile(".next/BUILD_ID", "utf8")).trim();
+  assert.ok(buildId === deployedBuild, "The handoff belongs to a different build.");
+  const { login, request } = createPilotHttpClient(configuredOrigin, password);
+  return readPilotDailyReport(siteId, origin, async (path) => {
+    const session = await login("requester", false);
+    return request(path, session);
+  });
+}
+
+function previewChange(baseline: Card | undefined, href: string) {
+  if (!baseline || baseline.state === "unavailable" || (!baseline.items && baseline.count !== 0))
+    return "listed now; handoff preview unavailable";
+  return baseline.items?.some((item) => item.href === href) ? "still listed" : "new to the preview";
+}
+
+async function liveSummary(shift: ReturnType<typeof startShift>) {
+  const { rows, lines, report: handoff } = shift;
+  const result = await readCurrentReport(shift);
+  let current: Report | undefined;
+  if (!handoff) lines.push("Daily report unavailable or unrecorded at handoff.");
+  lines.push("");
+  if (result.state !== "available") {
+    const status = "httpStatus" in result ? ` (HTTP ${result.httpStatus})` : "";
+    lines.push(`Current report unavailable${status}. Check the staff session and daily report.`);
+  } else if (handoff && Date.parse(result.asOf) < Date.parse(handoff.asOf)) {
+    lines.push(
+      `Report at ${timestamp(result.asOf)} predates the handoff. Refresh to confirm current work.`,
+    );
+  } else {
+    current = result;
+    lines.push(`Current daily report at ${timestamp(current.asOf)}`);
+  }
+
+  const listed: string[] = [];
+  const unconfirmed: string[] = [];
+  const seen = new Set<string>();
+  if (!current) unconfirmed.push("  Refresh the report to identify currently listed work.");
+  if (current) {
+    for (const card of current.cards) {
+      const items = card.items ?? [];
+      lines.push(
+        `  ${card.id}: ${cardCount(card)} (${card.state}) · ${items.length} preview links`,
+      );
+      if (card.state !== "complete") {
+        unconfirmed.push(`  ${card.id} — ${card.state} coverage; other items may be unobserved.`);
+      } else if (card.id !== "jobs" && card.count !== null && card.count > items.length) {
+        unconfirmed.push(
+          `  ${card.id} — only ${items.length} of ${card.count} items appear in the preview.`,
+        );
+      }
+      if (card.state === "unavailable") continue;
+      const baseline = handoff?.cards.find(({ id }) => id === card.id);
+      for (const item of items) {
+        const previous = rows.get(item.href);
+        const link = JSON.stringify(item.href);
+        if (previous && previous.card !== card.id) {
+          unconfirmed.push(`  ${link} — listed under a different card; check the source.`);
+          continue;
+        }
+        seen.add(item.href);
+        if (previous?.observedAt && Date.parse(current.asOf) < Date.parse(previous.observedAt)) {
+          unconfirmed.push(
+            `  ${link} — report predates recorded evidence · recorded: ${previous.detail}`,
+          );
+          continue;
+        }
+        const change = previewChange(baseline, item.href);
+        const count =
+          item.count === undefined
+            ? ""
+            : ` · ${card.state === "partial" ? "at least " : ""}${item.count} delayed`;
+        const recheck = previous?.verified ? " · recheck previous outcome" : "";
+        listed.push(
+          `  ${link} — ${change}${count}${recheck} · recorded: ${previous?.detail ?? "no follow-up recorded"}`,
+        );
+      }
+    }
+    if (!current.cards.some(({ id }) => id === "reports"))
+      lines.push("  reports: not included in this staff report");
+  }
+  for (const row of [...rows.values()].sort((a, b) => a.href.localeCompare(b.href))) {
+    if (seen.has(row.href)) continue;
+    const card = current?.cards.find(({ id }) => id === row.card);
+    let reason = "current report unavailable";
+    if (current) {
+      if (!card) reason = "card not included";
+      else if (card.state === "unavailable") reason = "source unavailable";
+      else if (row.observedAt && Date.parse(current.asOf) < Date.parse(row.observedAt))
+        reason = "report predates recorded evidence";
+      else reason = "absent from the current preview";
+    }
+    unconfirmed.push(`  ${JSON.stringify(row.href)} — ${reason} · recorded: ${row.detail}`);
+  }
+  if (current)
+    lines.push(
+      "",
+      "Listed in current preview",
+      ...(listed.length ? listed : ["  No current items to show here."]),
+    );
+  lines.push(
+    "",
+    "Needs confirmation",
+    ...(unconfirmed.length ? unconfirmed : ["  No recorded items to recheck."]),
+  );
+  return lines.join("\n");
+}
+
+async function shiftSummary(dir: string, live: boolean) {
+  const shift = await fromReceipt(dir, "operations-handoff.json", startShift);
+  const { rows, lines, coverageNotes, handoff } = shift;
   const entries = await readdir(dir, { withFileTypes: true });
   const names = new Set(entries.map(({ name }) => name));
   for (const entry of entries) {
@@ -206,6 +365,7 @@ async function shiftSummary(dir: string) {
     }
     rows.set(row.href, row);
   }
+  if (live) return liveSummary(shift);
   for (const verified of [false, true]) {
     lines.push("", verified ? "Verified outcomes" : "Needs follow-up");
     const group = [...rows.values()]
@@ -219,11 +379,12 @@ async function shiftSummary(dir: string) {
 }
 
 const [directory, ...extra] = process.argv.slice(2);
-if (!directory || extra.length) {
-  console.error("Usage: shift-summary.ts <receipt-directory>");
+const live = extra.length === 1 && extra[0] === "--live";
+if (!directory || (extra.length && !live)) {
+  console.error("Usage: shift-summary.ts <receipt-directory> [--live]");
   process.exitCode = 1;
 } else {
-  shiftSummary(directory).then(
+  shiftSummary(directory, live).then(
     (summary) => console.log(summary),
     (error: Error) => {
       console.error(error.message);

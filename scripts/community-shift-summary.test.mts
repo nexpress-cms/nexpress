@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -29,15 +30,24 @@ async function fixture(t: TestContext) {
   return {
     dir,
     write: (name: string, value: unknown) => writeFile(join(dir, name), JSON.stringify(value)),
-    summary: () =>
-      run(process.execPath, ["--import", import.meta.resolve("tsx"), script, dir], {
-        cwd: dir,
-        env: {
-          NODE_ENV: "test",
-          PATH: process.env.PATH,
-          ESBUILD_BINARY_PATH: process.env.ESBUILD_BINARY_PATH,
+    summary: (liveOrigin?: string) =>
+      run(
+        process.execPath,
+        ["--import", import.meta.resolve("tsx"), script, dir, ...(liveOrigin ? ["--live"] : [])],
+        {
+          cwd: dir,
+          env: {
+            NODE_ENV: "test",
+            ...(liveOrigin && {
+              SITE_URL: liveOrigin,
+              NP_COMMUNITY_OPERATIONS_PILOT: "1",
+              NP_COMMUNITY_PILOT_PASSWORD: "test-fixture",
+            }),
+            PATH: process.env.PATH,
+            ESBUILD_BINARY_PATH: process.env.ESBUILD_BINARY_PATH,
+          },
         },
-      }),
+      ),
   };
 }
 
@@ -192,4 +202,168 @@ void test("simultaneous conflicting queue checks and an unverified reply remain 
     assert.doesNotMatch(err.stderr, /private reply|foreign-private-build/);
     return true;
   });
+});
+
+void test("a live shift compares one authenticated preview with recorded actions and keeps missing or unreadable work unconfirmed", async (t) => {
+  const { dir, write, summary } = await fixture(t);
+  const requests: string[] = [];
+  const question = `/boards/questions/${firstId}`;
+  const newQuestion = `/boards/questions/${secondId}`;
+  const report = `/admin/community/reports?reportId=${secondId}`;
+  const job = "/admin/jobs?name=content.afterDelete";
+  const card = (id: string, href: string) => ({
+    id,
+    title: id,
+    description: "test card",
+    state: "complete",
+    count: 1,
+    items: [{ href, label: "private label" }],
+  });
+  const baseline = {
+    state: "available",
+    schemaVersion: "np.community-daily-ops.v1",
+    siteId: deployment.siteId,
+    asOf,
+    cards: [card("questions", question), card("reports", report), card("jobs", subject.href)],
+  };
+  const current = {
+    ...baseline,
+    asOf: later,
+    cards: [
+      { ...card("questions", newQuestion), count: 4 },
+      card("reports", report),
+      {
+        ...card("jobs", job),
+        state: "partial",
+        count: 2,
+        items: [{ href: job, label: "private label", count: 2 }],
+      },
+    ],
+  };
+  let response: unknown = current;
+  let status = 200;
+  const server = createServer((req, res) => {
+    requests.push(`${req.method} ${req.url}`);
+    if (req.method === "POST" && req.url === "/api/auth/login") {
+      res.setHeader("set-cookie", ["np-access=test-staff; HttpOnly", "np-csrf=test-csrf"]);
+      res.end("{}");
+    } else if (
+      req.method === "GET" &&
+      req.url === "/api/admin/ops/community-daily-report" &&
+      req.headers.cookie === "np-access=test-staff; np-csrf=test-csrf"
+    ) {
+      res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(response));
+    } else res.writeHead(404).end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(
+    () =>
+      new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      ),
+  );
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const origin = `http://127.0.0.1:${address.port}`;
+  await mkdir(join(dir, ".next"));
+  await writeFile(join(dir, ".next/BUILD_ID"), deployment.buildId + "\n");
+  const saved = {
+    ...handoff,
+    origin,
+    dailyReport: baseline,
+    unansweredQuestionId: firstId,
+    reportId: secondId,
+    reportResolvedAt: asOf,
+  };
+  await write("operations-handoff.json", saved);
+  await write("question-follow-up.json", {
+    ...deployment,
+    origin,
+    state: "pending",
+    questionId: firstId,
+    href: question,
+    memberId: "member",
+    bodyMd: "private body",
+    before: { asOf, count: 1 },
+  });
+  const inputs = async () =>
+    Promise.all(
+      (await readdir(dir))
+        .filter((name) => name.endsWith(".json"))
+        .sort()
+        .map(async (name) => [name, await readFile(join(dir, name), "utf8")]),
+    );
+  const original = await inputs();
+  const fetchOnce = async () => {
+    requests.length = 0;
+    const { stdout, stderr } = await summary(origin);
+    assert.equal(stderr, "");
+    assert.deepEqual(requests, [
+      "POST /api/auth/login",
+      "GET /api/admin/ops/community-daily-report",
+    ]);
+    assert.doesNotMatch(stdout, /test-fixture|test-staff|private label|private body/);
+    return stdout;
+  };
+
+  const [listed, needs] = (await fetchOnce()).split("Needs confirmation");
+  assert.ok(
+    listed.includes(`"${newQuestion}" — new to the preview`) &&
+      listed.includes(`"${job}" — new to the preview · at least 2 delayed`),
+  );
+  assert.ok(
+    listed.includes(
+      `"${report}" — still listed · recheck previous outcome · recorded: dismissed at handoff`,
+    ),
+  );
+  assert.ok(
+    needs.includes(
+      `"${question}" — absent from the current preview · recorded: reply pending verification`,
+    ),
+  );
+  assert.ok(needs.includes("only 1 of 4") && needs.includes("partial coverage"));
+  response = {
+    ...current,
+    cards: [
+      current.cards[0],
+      { ...current.cards[2], state: "unavailable", count: null, items: [] },
+    ],
+  };
+  const limited = await fetchOnce();
+  assert.ok(
+    limited.includes(`"${report}" — card not included`) &&
+      limited.includes(`"${subject.href}" — source unavailable`),
+  );
+  status = 403;
+  response = { error: "private body" };
+  const unavailable = await fetchOnce();
+  assert.ok(
+    unavailable.includes("Current report unavailable (HTTP 403)") &&
+      unavailable.includes("recorded: dismissed at handoff"),
+  );
+  assert.doesNotMatch(unavailable, /new to the preview|Listed in current preview/);
+  status = 200;
+  response = { ...current, siteId: "other-site" };
+  assert.doesNotMatch(await fetchOnce(), /other-site|new to the preview|Listed in current preview/);
+  response = { ...current, asOf: "2026-11-30T00:00:00Z" };
+  assert.match(await fetchOnce(), /predates the handoff/);
+  assert.deepEqual(await inputs(), original);
+  response = current;
+  await write("operations-handoff.json", { ...saved, dailyReport: { state: "unavailable" } });
+  assert.ok(
+    (await fetchOnce()).includes(`"${newQuestion}" — listed now; handoff preview unavailable`),
+  );
+  await write("operations-handoff.json", {
+    ...saved,
+    reportResolvedAt: "2026-12-01T10:00:00.000Z",
+  });
+  const [fresh, stale] = (await fetchOnce()).split("Needs confirmation");
+  assert.ok(fresh.includes(newQuestion) && !fresh.includes(report));
+  assert.ok(
+    stale.includes(`"${report}" — report predates recorded evidence · recorded: dismissed`),
+  );
+  requests.length = 0;
+  await writeFile(join(dir, ".next/BUILD_ID"), "other-build");
+  await assert.rejects(summary(origin), /different build/);
+  assert.deepEqual(requests, []);
 });
