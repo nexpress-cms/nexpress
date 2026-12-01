@@ -12,6 +12,11 @@ type Observation = {
   count: number | null;
 };
 
+export function queueDelayState({ count, coverage }: Pick<Observation, "count" | "coverage">) {
+  if (count !== null && count > 0) return "delayed";
+  return coverage === "complete" ? "cleared" : "unconfirmed";
+}
+
 function queueFromLink(href: string, siteJobQueues: readonly string[]) {
   const queue = siteJobQueues.find(
     (name) => href === `/admin/jobs?name=${encodeURIComponent(name)}`,
@@ -85,12 +90,7 @@ export async function checkPilotQueue(input: {
       !after.asOf || Date.parse(after.asOf) >= Date.parse(before.asOf),
       "The report predates the selected observation.",
     );
-    const state =
-      after.count !== null && after.count > 0
-        ? "delayed"
-        : after.coverage === "complete"
-          ? "cleared"
-          : "unconfirmed";
+    const state = queueDelayState(after);
     const change =
       before.asOf !== after.asOf &&
       before.coverage === "complete" &&

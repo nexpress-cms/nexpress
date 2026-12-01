@@ -892,9 +892,10 @@ try {
           ...proof,
           dailyReport,
           nextAction:
-            dailyReport.state === "available"
+            "Run shift-summary.ts with this receipt directory to review recorded follow-ups. " +
+            (dailyReport.state === "available"
               ? "Review the two verified decisions in Agent Studio. Open the current daily report to choose an unanswered question. Run journey.ts answer with this receipt directory, its question path and a reply file. Review older unresolved reports in the queue. To dismiss one, run journey.ts dismiss-report with this receipt directory and the selected report path. To recheck a delayed queue, run journey.ts check-queue with this receipt directory and the selected Jobs link. Follow the report links to check sources with incomplete coverage."
-              : "Review the two verified decisions in Agent Studio. Open the daily report path with a staff session to check remaining work.",
+              : "Review the two verified decisions in Agent Studio. Open the daily report path with a staff session to check remaining work."),
         });
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
