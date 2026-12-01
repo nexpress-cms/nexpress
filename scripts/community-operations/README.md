@@ -53,7 +53,7 @@ cp "$pilot_sources/bootstrap.ts" src/lib/bootstrap.ts
 cp "$pilot_sources/prepare.ts" "$pilot_sources/journey.ts" "$pilot_sources/daily-report.ts" \
   "$pilot_sources/pilot-boards.ts" "$pilot_sources/question-follow-up.ts" \
   "$pilot_sources/report-dismissal.ts" "$pilot_sources/finish-recovery.ts" \
-  "$pilot_sources/queue-follow-up.ts" "$pilot_sources/receipts.ts" scripts/community-operations/
+  "$pilot_sources/queue-follow-up.ts" "$pilot_sources/shift-summary.ts" "$pilot_sources/receipts.ts" scripts/community-operations/
 ```
 
 Export the pilot activation and synthetic requester ID. Keep the same
@@ -206,6 +206,28 @@ directory may submit it. If a previous session has an unfinished plan,
 that plan requires the original requester session. If the process stopped
 before the plan request was confirmed, check the Incident before taking
 further action. Keep the reservation files with the recording.
+
+## Read the shift handoff
+
+From the project directory, point the summary at the original private receipts.
+
+```sh
+pnpm exec tsx scripts/community-operations/shift-summary.ts "$pilot_receipts"
+```
+
+The command reads local files and prints to standard output. It works with the
+web server and Worker stopped. **Needs follow-up** includes pending replies and
+dismissals, delayed or unconfirmed queues, and handoff preview links with no
+subsequent receipt. **Verified outcomes** includes confirmed replies, dismissed
+reports and queues last observed clear within the report window.
+
+Counts at the top come from the daily report saved at handoff. A reply shows
+the saved report time, a dismissal shows its resolution time, and a queue shows
+its latest check time and the report time when available. A pending dismissal
+has no recorded time. A later unavailable queue check supersedes an earlier
+clear result. Open the live daily report for changes since these observations.
+If a receipt is unreadable or belongs to another deployment, the command exits
+with the filename so the operator can check the directory.
 
 ## Answer a question from the current report
 
