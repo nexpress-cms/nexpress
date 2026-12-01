@@ -52,7 +52,7 @@ cp "$pilot_sources/moderation-schedule.ts" src/lib/community-operations-moderati
 cp "$pilot_sources/bootstrap.ts" src/lib/bootstrap.ts
 cp "$pilot_sources/prepare.ts" "$pilot_sources/journey.ts" "$pilot_sources/daily-report.ts" \
   "$pilot_sources/pilot-boards.ts" "$pilot_sources/question-follow-up.ts" \
-  "$pilot_sources/report-dismissal.ts" "$pilot_sources/receipts.ts" scripts/community-operations/
+  "$pilot_sources/report-dismissal.ts" "$pilot_sources/finish-recovery.ts" "$pilot_sources/receipts.ts" scripts/community-operations/
 ```
 
 Export the pilot activation and synthetic requester ID. Keep the same
@@ -192,9 +192,19 @@ card is included.
 If the deployment lacks the endpoint, access fails, or the response is invalid, the handoff records `dailyReport.state` as `unavailable` and keeps
 the verified moderation evidence. Open `dailyReport.path` to retry the read.
 
-Once `finish` creates a plan, its requester session must
-remain live through execution. If that session is lost, use a fresh isolated
-fixture for a full rerun.
+If `finish` is interrupted, run it again with the same site, build, pilot
+configuration and private receipt directory. It checks the original report
+event, the requester's plan and approval, the containment, and the public
+thread. A verified quarantine can resume at restoration. A verified restore
+can resume at report dismissal or handoff verification. A timeout reading
+JSON during `finish` gets one more read in the same session.
+
+Only the process that reserves a quarantine or restore plan in the receipt
+directory may submit it. If a previous session has an unfinished plan,
+`finish` prints its Incident and approval paths for staff review. Executing
+that plan requires the original requester session. If the process stopped
+before the plan request was confirmed, check the Incident before taking
+further action. Keep the reservation files with the recording.
 
 ## Answer a question from the current report
 

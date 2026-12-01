@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readFile, rename, rm, writeFile } from "node:fs/promises";
+import { link, readFile, rename, rm, writeFile } from "node:fs/promises";
 
 export function receiptObject(value: unknown): asserts value is Record<string, unknown> {
   assert.ok(value && typeof value === "object" && !Array.isArray(value), "Invalid pilot receipt.");
@@ -17,14 +17,26 @@ export async function readReceipt(path: string) {
   return receipt;
 }
 
-export async function replaceReceipt(path: string, receipt: Record<string, unknown>) {
+export function replaceReceipt(path: string, receipt: Record<string, unknown>) {
+  return publishReceipt(path, receipt, rename);
+}
+
+export function createReceipt(path: string, receipt: Record<string, unknown>) {
+  return publishReceipt(path, receipt, link);
+}
+
+async function publishReceipt(
+  path: string,
+  receipt: Record<string, unknown>,
+  publish: typeof rename,
+) {
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
     await writeFile(temporary, JSON.stringify(receipt, null, 2) + "\n", {
       mode: 0o600,
       flag: "wx",
     });
-    await rename(temporary, path);
+    await publish(temporary, path);
   } finally {
     await rm(temporary, { force: true });
   }

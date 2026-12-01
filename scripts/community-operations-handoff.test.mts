@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { NpReportWireRow } from "@nexpress/core/community-contract";
+import { createReceipt, readReceipt } from "./community-operations/receipts.js";
 import { dismissPilotReport } from "./community-operations/report-dismissal.js";
 import { followUpPilotQuestion } from "./community-operations/question-follow-up.js";
 import { adoptPilotBoards, pilotBuildBoardIds } from "./community-operations/pilot-boards.js";
@@ -37,6 +38,23 @@ const report = {
     },
   ],
 };
+
+test("concurrent plan reservations publish one complete private receipt", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "np-pilot-plan-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "plan.json");
+  const plans = [{ requester: "first" }, { requester: "second" }];
+  const writes = await Promise.allSettled(plans.map((plan) => createReceipt(path, plan)));
+  assert.equal(writes.filter((write) => write.status === "fulfilled").length, 1);
+  const loser = writes.find((write) => write.status === "rejected");
+  assert.equal(loser?.reason.code, "EEXIST");
+  assert.deepEqual(
+    await readReceipt(path),
+    plans[writes.findIndex((write) => write.status === "fulfilled")],
+  );
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
+  assert.deepEqual(await readdir(dir), ["plan.json"]);
+});
 
 test("handoff preserves partial zero, unavailable counts and the staff-visible selection", async () => {
   const result = await readPilotDailyReport("default", origin, (requested) => {

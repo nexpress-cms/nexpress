@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { open, readFile, writeFile } from "node:fs/promises";
+import { open, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import {
@@ -31,19 +31,22 @@ import {
   npRequireCommentRow,
   npRequireCommentWireRow,
   npRequireReportRow,
+  npToReportWireRow,
   npRequireReportWireRow,
   npRequireModerationReportPageWire,
 } from "@nexpress/core/community-contract";
 import { npRequireMemberSelf, npRequireStaffSessionUser } from "@nexpress/core/auth-contract";
 import { npCreateEmptyRichTextContent } from "@nexpress/core/fields";
 import { getSiteById } from "@nexpress/core/sites";
-import { and, count, desc, eq, gt, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, inArray, lte, ne, sql } from "drizzle-orm";
 import { communityPilot, ensureFor, getDb, shutdownBootstrap } from "../../src/lib/bootstrap.js";
 import {
   communityPilotCollectionLog,
   communityPilotUnchangedLog,
   communityPilotWindowMs,
 } from "../../src/lib/community-operations-moderation-schedule.js";
+import { createReceipt, readReceipt as readOptionalReceipt } from "./receipts.js";
+import { finishPlanKey, readFinishRecovery, reviewFinishPlan } from "./finish-recovery.js";
 import { dismissPilotReport } from "./report-dismissal.js";
 import { followUpPilotQuestion } from "./question-follow-up.js";
 import { readPilotDailyReport } from "./daily-report.js";
@@ -96,10 +99,7 @@ async function readReceipt(name: string) {
 }
 
 async function saveReceipt(name: string, value: Record<string, unknown>) {
-  await writeFile(resolve(receipts, name), `${JSON.stringify(value, null, 2)}\n`, {
-    flag: "wx",
-    mode: 0o600,
-  });
+  await createReceipt(resolve(receipts, name), value);
 }
 
 async function request(path: string, session = anonymous, body?: Record<string, unknown>) {
@@ -118,15 +118,24 @@ async function request(path: string, session = anonymous, body?: Record<string, 
 }
 
 async function readData(path: string, session = anonymous, body?: Record<string, unknown>) {
-  const response = await request(path, session, body);
-  const value = record(await response.json());
-  if (!response.ok) {
-    const code = record(value.error ?? {}).code;
-    throw new Error(
-      `${path} returned HTTP ${response.status}${typeof code === "string" ? ` (${code})` : ""}.`,
-    );
+  try {
+    return await readOnce();
+  } catch (error) {
+    if (phase !== "finish" || body || !(error instanceof Error) || error.name !== "TimeoutError")
+      throw error;
+    return readOnce();
   }
-  return value;
+  async function readOnce() {
+    const response = await request(path, session, body);
+    const value = record(await response.json());
+    if (!response.ok) {
+      const code = record(value.error ?? {}).code;
+      throw new Error(
+        `${path} returned HTTP ${response.status}${typeof code === "string" ? ` (${code})` : ""}.`,
+      );
+    }
+    return value;
+  }
 }
 
 async function login(user: string, member: boolean): Promise<Session> {
@@ -147,9 +156,9 @@ async function reportIncident(
   siteId: string,
   windowStartedAt: string,
   eventId: string,
-  candidates: string[],
+  candidates?: string[],
 ) {
-  if (!candidates.length) return undefined;
+  if (candidates?.length === 0) return undefined;
   const matches = await getDb()
     .selectDistinct({ id: npAgentIncidentSignals.incidentId })
     .from(npAgentIncidentSignals)
@@ -164,7 +173,7 @@ async function reportIncident(
       and(
         eq(npAgentIncidentSignals.siteId, siteId),
         eq(npAgentSignals.windowStartedAt, new Date(windowStartedAt)),
-        inArray(npAgentIncidentSignals.incidentId, candidates),
+        candidates && inArray(npAgentIncidentSignals.incidentId, candidates),
         sql`${npAgentSignals.evidence} @> ${JSON.stringify([{ kind: "event", eventId }])}::jsonb`,
       ),
     )
@@ -188,9 +197,16 @@ async function* staffPages<T extends { nextCursor: string | null }>(
   } while (cursor);
 }
 
-async function waitForWorkerCollection(siteId: string, windowStartedAt: string, eventId: string) {
+async function waitForWorkerCollection(
+  siteId: string,
+  windowStartedAt: string,
+  eventId: string,
+  beforePlan?: Date,
+  recordedJobs?: Record<string, unknown>,
+) {
   const deadline = Date.now() + 180_000;
   const window = and(
+    beforePlan && lte(npJobLogs.createdAt, beforePlan),
     sql`${npJobLogs.context}->>'siteId' = ${siteId}`,
     sql`${npJobLogs.context}->>'windowStartedAt' = ${windowStartedAt}`,
   );
@@ -198,7 +214,13 @@ async function waitForWorkerCollection(siteId: string, windowStartedAt: string, 
     const [collection] = await getDb()
       .select()
       .from(npJobLogs)
-      .where(and(window, eq(npJobLogs.message, communityPilotCollectionLog)))
+      .where(
+        and(
+          window,
+          eq(npJobLogs.message, communityPilotCollectionLog),
+          recordedJobs && eq(npJobLogs.jobId, uuid(recordedJobs.collected)),
+        ),
+      )
       .orderBy(desc(npJobLogs.createdAt), desc(npJobLogs.id))
       .limit(1);
     if (collection?.context?.complete === true) {
@@ -218,15 +240,18 @@ async function waitForWorkerCollection(siteId: string, windowStartedAt: string, 
               window,
               eq(npJobLogs.message, communityPilotUnchangedLog),
               ne(npJobLogs.jobId, collection.jobId),
+              recordedJobs && eq(npJobLogs.jobId, uuid(recordedJobs.skipped)),
               gt(npJobLogs.createdAt, collection.createdAt),
               sql`${npJobLogs.context}->>'sourceDigest' = ${text(sourceDigest)}`,
             ),
           )
+          .orderBy(asc(npJobLogs.createdAt), asc(npJobLogs.id))
           .limit(1);
         if (skip)
           return { incidentId, workerJobs: { collected: collection.jobId, skipped: skip.jobId } };
       }
     }
+    if (beforePlan) break;
     await setTimeout(1000);
   }
   throw new Error("No matching collection and unchanged-window skip from the scheduled Worker.");
@@ -453,6 +478,15 @@ try {
     const postId = uuid(saved.postId);
     const targetId = uuid(saved.targetId);
     const reportId = uuid(saved.reportId);
+    const windowClosedAt = Date.parse(windowStartedAt) + communityPilotWindowMs;
+    assert.ok(
+      Number.isFinite(windowClosedAt) && windowClosedAt <= Date.now() + communityPilotWindowMs,
+    );
+    if (windowClosedAt > Date.now()) {
+      console.log("Waiting for the existing detector's observation window to close.");
+      await setTimeout(windowClosedAt - Date.now() + 100);
+    }
+
     const reports = await db
       .select()
       .from(npReports)
@@ -474,6 +508,35 @@ try {
       comment && comment.targetType === "forum-posts" && comment.targetId === postId,
       "The recorded comment must belong to the recorded thread.",
     );
+    const requester = await login("requester", false);
+    const staff = npRequireStaffSessionUser((await readData("/api/auth/me", requester)).user);
+    assert.equal(staff.id, process.env.NP_COMMUNITY_PILOT_STAFF_ID);
+    const recovery = await readFinishRecovery(db, siteId, staff.id, reportId, targetId);
+    const previousHandoff = await readOptionalReceipt(resolve(receipts, "operations-handoff.json"));
+    assert.ok(
+      !previousHandoff || (recovery?.restore && reports[0].resolvedAt),
+      "The handoff requires both retained verified actions.",
+    );
+    let sourceComment = npRequireCommentRow(comment);
+    if (recovery && !recovery.restore) {
+      // The source key binds the pre-quarantine comment. Use only the four fields
+      // the containment owner changed; any independent edit still breaks the match.
+      const original = recovery.containment.originalState;
+      assert.equal(original.schemaVersion, "np.community-content-original-state.v1");
+      assert.equal(original.siteId, siteId);
+      assert.deepEqual(original.target, recovery.containment.targetRef);
+      const state = record(original.state);
+      assert.equal(state.kind, "comment");
+      assert.equal(state.status, "visible");
+      assert.equal(sourceComment.status, "hidden");
+      sourceComment = npRequireCommentRow({
+        ...sourceComment,
+        status: state.status,
+        hiddenByUserId: state.hiddenByUserId,
+        hiddenByMemberId: state.hiddenByMemberId,
+        hiddenReason: state.hiddenReason,
+      });
+    }
     const [event] = await db
       .select({ id: npAgentEvents.id })
       .from(npAgentEvents)
@@ -485,10 +548,7 @@ try {
           eq(npAgentEvents.kind, "community.content.reported"),
           eq(
             npAgentEvents.deduplicationKey,
-            npAgentModeratorCommentReportSourceKeyV1(
-              npRequireReportRow(reports[0]),
-              npRequireCommentRow(comment),
-            ),
+            npAgentModeratorCommentReportSourceKeyV1(npRequireReportRow(reports[0]), sourceComment),
           ),
         ),
       );
@@ -507,15 +567,6 @@ try {
       }
     }
 
-    const windowClosedAt = Date.parse(windowStartedAt) + communityPilotWindowMs;
-    assert.ok(
-      Number.isFinite(windowClosedAt) && windowClosedAt <= Date.now() + communityPilotWindowMs,
-    );
-    if (windowClosedAt > Date.now()) {
-      console.log("Waiting for the existing detector's observation window to close.");
-      await setTimeout(windowClosedAt - Date.now() + 100);
-    }
-
     let incidentId: string;
     let workerJobs: { collected: string; skipped: string } | undefined;
     if (pilot.moderationSchedule) {
@@ -524,7 +575,11 @@ try {
         siteId,
         windowStartedAt,
         event.id,
+        recovery?.plannedAt,
+        previousHandoff && record(previousHandoff.workerJobs),
       ));
+    } else if (recovery) {
+      incidentId = recovery.incidentId;
     } else {
       const observation = await pilot.collect(windowStartedAt);
       assert.notEqual(observation.complete, false, "Collection must be complete before handoff.");
@@ -541,8 +596,15 @@ try {
         .map((item) => item.incidentId);
       assert.equal(await reportIncident(siteId, windowStartedAt, event.id, replayed), incidentId);
     }
-    const requester = await login("requester", false);
-    const approver = await login("approver", false);
+    if (recovery) {
+      assert.equal(incidentId, recovery.incidentId);
+      assert.equal(
+        await reportIncident(siteId, windowStartedAt, event.id),
+        incidentId,
+        "The retained report event must still identify this one Incident.",
+      );
+    }
+    let approvalSession: Session | undefined;
     const incidentPath = `/api/admin/agents/incidents/${incidentId}`;
     let reportEvidence;
     for await (const evidence of staffPages(
@@ -554,10 +616,27 @@ try {
       reportEvidence = evidence.items.find((item) => item.eventId === event.id);
       if (reportEvidence) break;
     }
-    assert.equal(reportEvidence?.target?.id, targetId);
+    assert.ok(reportEvidence);
+    assert.deepEqual(reportEvidence.target, {
+      kind: "comment",
+      collection: "forum-posts",
+      id: targetId,
+    });
     assert.equal(reportEvidence?.observed?.reportFiled, true);
-    assert.equal(reportEvidence?.current?.report?.status, "unresolved");
-    assert.ok(reportEvidence?.responseEligible);
+    const alreadyDismissed = reports[0].resolvedAt !== null;
+    if (alreadyDismissed) {
+      assert.ok(
+        recovery?.restore &&
+          reports[0].resolution === "dismiss" &&
+          reports[0].resolvedByUserId === staff.id,
+        "This report was resolved outside the verified handoff.",
+      );
+    }
+    assert.equal(
+      reportEvidence.current?.report?.status,
+      alreadyDismissed ? "resolved" : "unresolved",
+    );
+    if (!recovery) assert.ok(reportEvidence.responseEligible);
     const incident = async (responseCursor?: string) =>
       npRequireAgentIncidentStudioDetailV1(
         await readData(
@@ -578,24 +657,46 @@ try {
       ).length;
     }
     assert.equal(openedNotifications, 1, "Replay must not duplicate the Admin notification.");
-    assert.ok(await hasPublicComment());
+    assert.equal(
+      await hasPublicComment(),
+      !recovery || Boolean(recovery.restore),
+      "Public visibility differs from the retained actions.",
+    );
 
     async function approveResponse(capability: NpAgentIncidentResponseCapabilityV1) {
       let detail = await incident();
-      const matches = (item: { capabilityId: string; target: { id: string } }) =>
-        item.capabilityId === capability && item.target.id === targetId;
+      const restoring = capability === "moderation.restore";
+      const matches = (item: {
+        capabilityId: string;
+        target: { id: string; kind: string; collection: string };
+      }) =>
+        item.capabilityId === capability &&
+        item.target.kind === "comment" &&
+        item.target.collection === "forum-posts" &&
+        item.target.id === targetId;
+      const priorPlan = detail.response?.plans.find(matches);
+      if (priorPlan) reviewFinishPlan(incidentId, priorPlan.approvalId);
       let choice = detail.response?.choices.find(matches);
       while (!choice && detail.response?.nextCursor) {
         detail = await incident(detail.response.nextCursor);
         choice = detail.response?.choices.find(matches);
       }
       assert.ok(choice, `Missing authorized ${capability} choice for the filed report.`);
-      assert.ok(
-        !detail.response?.plans.some(matches),
-        "Use a fresh fixture after leaving a response plan bound to an earlier staff session.",
-      );
-      const restoring = capability === "moderation.restore";
-      const key = `community-pilot:${reportId}:${restoring ? "restore" : "quarantine"}`;
+      if (restoring && recovery) assert.equal(choice.containmentId, recovery.containment.id);
+      const approver = (approvalSession ??= await login("approver", false));
+      const key = finishPlanKey(reportId, restoring);
+      // Across processes the requester session changes. Only the process that
+      // reserves the plan can send its POST, including when the response is lost.
+      const reservation = `finish-${restoring ? "restore" : "quarantine"}-plan.json`;
+      try {
+        await saveReceipt(reservation, { siteId, origin, buildId, reportId, targetId, incidentId });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        throw new Error(
+          `A plan request is already reserved. Review /admin/agents/incidents/${incidentId} before continuing.`,
+          { cause: error },
+        );
+      }
       await readData(`${incidentPath}/response-plan`, requester, {
         schemaVersion: "np.agent-incident-response-plan-input.v1",
         expectedVersion: detail.incident.versionNumber,
@@ -619,8 +720,26 @@ try {
         !restoring,
         "Planning must not change public visibility.",
       );
-      const plan = (await incident()).response?.plans.find(matches);
-      assert.ok(plan);
+      const plans = await db
+        .select({
+          actionId: npAgentActions.id,
+          approvalId: npAgentActions.approvalId,
+          proposalHash: npAgentActions.inputHash,
+        })
+        .from(npAgentActions)
+        .where(
+          and(
+            eq(npAgentActions.siteId, siteId),
+            eq(npAgentActions.capabilityId, capability),
+            eq(npAgentActions.idempotencyKey, `${key}:plan`),
+          ),
+        )
+        .limit(2);
+      const [plan] = plans;
+      assert.ok(
+        plans.length === 1 && plan?.approvalId,
+        "Expected the unique plan for this report.",
+      );
       const approvalPath = `/api/admin/agents/approvals/${plan.approvalId}`;
       const { item: approval } = npRequireAgentApprovalDetailV1(
         await readData(approvalPath, approver),
@@ -679,45 +798,50 @@ try {
       return { actionId: plan.actionId, approvalId: plan.approvalId };
     }
 
-    const quarantine = await approveResponse("moderation.quarantine");
-    const restore = await approveResponse("moderation.restore");
+    const quarantine = recovery?.quarantine ?? (await approveResponse("moderation.quarantine"));
+    const restore = recovery?.restore ?? (await approveResponse("moderation.restore"));
     const actions = await db
       .select({ verification: npAgentActions.verificationState })
       .from(npAgentActions)
       .where(inArray(npAgentActions.id, [quarantine.actionId, restore.actionId]));
     assert.equal(actions.length, 2);
     assert.ok(actions.every((action) => action.verification === "passed"));
-    const dismissed = npRequireReportWireRow(
-      await readData(`/api/admin/community/reports/${reportId}/resolve`, requester, {
-        action: "dismiss",
-      }),
+    const dismissed = alreadyDismissed
+      ? npToReportWireRow(reports[0])
+      : npRequireReportWireRow(
+          await readData(`/api/admin/community/reports/${reportId}/resolve`, requester, {
+            action: "dismiss",
+          }),
+        );
+    assert.deepEqual(
+      [
+        dismissed.siteId,
+        dismissed.id,
+        dismissed.targetId,
+        dismissed.targetType,
+        dismissed.resolution,
+        dismissed.resolvedByUserId,
+      ],
+      [siteId, reportId, targetId, "comment", "dismiss", staff.id],
     );
-    assert.equal(dismissed.id, reportId);
-    assert.ok(dismissed.resolvedAt);
+    const dismissedAt = dismissed.resolvedAt;
+    assert.ok(dismissedAt);
     assert.ok(await hasPublicComment());
     const incidentPage = `/admin/agents/incidents/${incidentId}`;
     assert.equal((await request(incidentPage, requester)).status, 200);
-    const dailyReport = await readPilotDailyReport(siteId, origin, (path) =>
-      request(path, requester),
-    );
     const [usage] = await db.select({ calls: count() }).from(npAgentProviderCalls);
     assert.equal(usage?.calls, 0);
-    await saveReceipt("operations-handoff.json", {
+    const proof = {
       ...saved,
       schemaVersion: "np.community-operations-pilot.v1",
       scope: "isolated-community-pilot",
       incidentId,
       incidentPath: incidentPage,
-      dailyReport,
-      nextAction:
-        dailyReport.state === "available"
-          ? "Review the two verified decisions in Agent Studio. Open the current daily report to choose an unanswered question. Run journey.ts answer with this receipt directory, its question path and a reply file. Review older unresolved reports in the queue. To dismiss one, run journey.ts dismiss-report with this receipt directory and the selected report path. Follow the report links to check sources with incomplete coverage."
-          : "Review the two verified decisions in Agent Studio. Open the daily report path with a staff session to check remaining work.",
       reports: reports.length,
       reportEventId: reportEvidence.eventId,
-      reportResolvedAt: dismissed.resolvedAt,
+      reportResolvedAt: dismissedAt,
       openedNotifications,
-      ...(workerJobs ? { workerJobs } : {}),
+      ...(workerJobs && { workerJobs }),
       quarantine,
       restore,
       verification: {
@@ -725,10 +849,36 @@ try {
         restoredToPublicComments: true,
         providerCalls: 0,
       },
-    });
-    console.log(
-      "Verified the recorded report's Incident and notification, both approvals and public restoration.",
-    );
+    };
+    function verifyHandoff(existing: Record<string, unknown>) {
+      for (const [key, value] of Object.entries(proof))
+        assert.deepEqual(existing[key], value, "The handoff differs from retained evidence.");
+      assert.deepEqual(existing.workerJobs, workerJobs);
+    }
+    if (previousHandoff) {
+      verifyHandoff(previousHandoff);
+      console.log("Verified the existing handoff and public restoration.");
+    } else {
+      const dailyReport = await readPilotDailyReport(siteId, origin, (path) =>
+        request(path, requester),
+      );
+      try {
+        await saveReceipt("operations-handoff.json", {
+          ...proof,
+          dailyReport,
+          nextAction:
+            dailyReport.state === "available"
+              ? "Review the two verified decisions in Agent Studio. Open the current daily report to choose an unanswered question. Run journey.ts answer with this receipt directory, its question path and a reply file. Review older unresolved reports in the queue. To dismiss one, run journey.ts dismiss-report with this receipt directory and the selected report path. Follow the report links to check sources with incomplete coverage."
+              : "Review the two verified decisions in Agent Studio. Open the daily report path with a staff session to check remaining work.",
+        });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        verifyHandoff(await readReceipt("operations-handoff.json"));
+      }
+      console.log(
+        "Verified the recorded report's Incident and notification, both approvals and public restoration.",
+      );
+    }
   }
 } finally {
   await shutdownBootstrap();
