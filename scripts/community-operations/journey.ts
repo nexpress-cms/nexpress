@@ -2,8 +2,20 @@ import assert from "node:assert/strict";
 import { open, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
-import { npAgentActions, npAgentProviderCalls, npJobLogs, npReports } from "@nexpress/core";
-import { npAgentModeratorWindowStartedAtV1 } from "@nexpress/core/agents";
+import {
+  npAgentActions,
+  npAgentEvents,
+  npAgentIncidentSignals,
+  npAgentProviderCalls,
+  npAgentSignals,
+  npComments,
+  npJobLogs,
+  npReports,
+} from "@nexpress/core";
+import {
+  npAgentModeratorCommentReportSourceKeyV1,
+  npAgentModeratorWindowStartedAtV1,
+} from "@nexpress/core/agents";
 import {
   npRequireAgentApprovalChallengeOutputV1,
   npRequireAgentApprovalDetailV1,
@@ -16,14 +28,16 @@ import {
 import {
   npRequireCommentCreateRequest,
   npRequireCommentListWire,
+  npRequireCommentRow,
   npRequireCommentWireRow,
+  npRequireReportRow,
   npRequireReportWireRow,
   npRequireModerationReportPageWire,
 } from "@nexpress/core/community-contract";
 import { npRequireMemberSelf, npRequireStaffSessionUser } from "@nexpress/core/auth-contract";
 import { npCreateEmptyRichTextContent } from "@nexpress/core/fields";
 import { getSiteById } from "@nexpress/core/sites";
-import { and, asc, count, eq, inArray, sql } from "drizzle-orm";
+import { and, count, desc, eq, gt, inArray, ne, sql } from "drizzle-orm";
 import { communityPilot, ensureFor, getDb, shutdownBootstrap } from "../../src/lib/bootstrap.js";
 import {
   communityPilotCollectionLog,
@@ -128,40 +142,89 @@ async function login(user: string, member: boolean): Promise<Session> {
   return { cookie: pairs.join("; "), csrf };
 }
 
-async function waitForWorkerCollection(siteId: string, windowStartedAt: string) {
+// Only attached signals from the actual collection may identify the recorded report's Incident.
+async function reportIncident(
+  siteId: string,
+  windowStartedAt: string,
+  eventId: string,
+  candidates: string[],
+) {
+  if (!candidates.length) return undefined;
+  const matches = await getDb()
+    .selectDistinct({ id: npAgentIncidentSignals.incidentId })
+    .from(npAgentIncidentSignals)
+    .innerJoin(
+      npAgentSignals,
+      and(
+        eq(npAgentSignals.siteId, npAgentIncidentSignals.siteId),
+        eq(npAgentSignals.id, npAgentIncidentSignals.signalId),
+      ),
+    )
+    .where(
+      and(
+        eq(npAgentIncidentSignals.siteId, siteId),
+        eq(npAgentSignals.windowStartedAt, new Date(windowStartedAt)),
+        inArray(npAgentIncidentSignals.incidentId, candidates),
+        sql`${npAgentSignals.evidence} @> ${JSON.stringify([{ kind: "event", eventId }])}::jsonb`,
+      ),
+    )
+    .limit(2);
+  assert.ok(matches.length < 2, "The report event belongs to multiple collected Incidents.");
+  return matches[0]?.id;
+}
+
+async function* staffPages<T extends { nextCursor: string | null }>(
+  path: string,
+  session: Session,
+  parse: (data: unknown) => T,
+) {
+  let cursor: string | null = null;
+  do {
+    const page: T = parse(
+      await readData(cursor ? `${path}?cursor=${encodeURIComponent(cursor)}` : path, session),
+    );
+    yield page;
+    cursor = page.nextCursor;
+  } while (cursor);
+}
+
+async function waitForWorkerCollection(siteId: string, windowStartedAt: string, eventId: string) {
   const deadline = Date.now() + 180_000;
-  let first: { jobId: string; incidentId: string; sourceDigest: string } | undefined;
+  const window = and(
+    sql`${npJobLogs.context}->>'siteId' = ${siteId}`,
+    sql`${npJobLogs.context}->>'windowStartedAt' = ${windowStartedAt}`,
+  );
   while (Date.now() < deadline) {
-    const logs = await getDb()
-      .select({ jobId: npJobLogs.jobId, context: npJobLogs.context, message: npJobLogs.message })
+    const [collection] = await getDb()
+      .select()
       .from(npJobLogs)
-      .where(
-        and(
-          inArray(npJobLogs.message, [communityPilotCollectionLog, communityPilotUnchangedLog]),
-          sql`${npJobLogs.context}->>'siteId' = ${siteId}`,
-          sql`${npJobLogs.context}->>'windowStartedAt' = ${windowStartedAt}`,
-        ),
-      )
-      .orderBy(asc(npJobLogs.createdAt))
-      .limit(20);
-    for (const { jobId, context, message } of logs) {
-      if (message === communityPilotUnchangedLog) {
-        if (first && jobId !== first.jobId && context?.sourceDigest === first.sourceDigest) {
-          return {
-            incidentId: first.incidentId,
-            workerJobs: { collected: first.jobId, skipped: jobId },
-          };
-        }
-        continue;
-      }
-      if (context?.complete !== true) continue;
-      assert.equal(context.acceptedFacts, 6);
-      assert.ok(Array.isArray(context.observations) && context.observations.length === 1);
-      const observation = record(context.observations[0]);
-      const incidentId = uuid(observation.incidentId);
-      if (observation.disposition === "created") {
-        assert.equal(first?.incidentId ?? incidentId, incidentId);
-        first ??= { jobId, incidentId, sourceDigest: text(context.sourceDigest) };
+      .where(and(window, eq(npJobLogs.message, communityPilotCollectionLog)))
+      .orderBy(desc(npJobLogs.createdAt), desc(npJobLogs.id))
+      .limit(1);
+    if (collection?.context?.complete === true) {
+      const { observations, sourceDigest } = collection.context;
+      assert.ok(Array.isArray(observations));
+      const candidates = observations
+        .map(record)
+        .filter((item) => item.disposition !== "suppressed")
+        .map((item) => uuid(item.incidentId));
+      const incidentId = await reportIncident(siteId, windowStartedAt, eventId, candidates);
+      if (incidentId) {
+        const [skip] = await getDb()
+          .select({ jobId: npJobLogs.jobId })
+          .from(npJobLogs)
+          .where(
+            and(
+              window,
+              eq(npJobLogs.message, communityPilotUnchangedLog),
+              ne(npJobLogs.jobId, collection.jobId),
+              gt(npJobLogs.createdAt, collection.createdAt),
+              sql`${npJobLogs.context}->>'sourceDigest' = ${text(sourceDigest)}`,
+            ),
+          )
+          .limit(1);
+        if (skip)
+          return { incidentId, workerJobs: { collected: collection.jobId, skipped: skip.jobId } };
       }
     }
     await setTimeout(1000);
@@ -391,12 +454,7 @@ try {
     const targetId = uuid(saved.targetId);
     const reportId = uuid(saved.reportId);
     const reports = await db
-      .select({
-        id: npReports.id,
-        targetId: npReports.targetId,
-        targetType: npReports.targetType,
-        createdAt: npReports.createdAt,
-      })
+      .select()
       .from(npReports)
       .where(and(eq(npReports.siteId, siteId), eq(npReports.id, reportId)));
     assert.equal(reports.length, 1, "The recorded report is missing from this site.");
@@ -408,11 +466,46 @@ try {
       npAgentModeratorWindowStartedAtV1(reports[0].createdAt.toISOString()),
       windowStartedAt,
     );
-    const commentsPath = `/api/collections/forum-posts/${postId}/comments`;
-    const hasPublicComment = async () =>
-      npRequireCommentListWire(await readData(commentsPath)).comments.some(
-        (comment) => comment.id === targetId,
+    const [comment] = await db
+      .select()
+      .from(npComments)
+      .where(and(eq(npComments.siteId, siteId), eq(npComments.id, targetId)));
+    assert.ok(
+      comment && comment.targetType === "forum-posts" && comment.targetId === postId,
+      "The recorded comment must belong to the recorded thread.",
+    );
+    const [event] = await db
+      .select({ id: npAgentEvents.id })
+      .from(npAgentEvents)
+      .where(
+        and(
+          eq(npAgentEvents.siteId, siteId),
+          eq(npAgentEvents.sourceKind, "community"),
+          eq(npAgentEvents.sourceComponent, "community.comment-reports"),
+          eq(npAgentEvents.kind, "community.content.reported"),
+          eq(
+            npAgentEvents.deduplicationKey,
+            npAgentModeratorCommentReportSourceKeyV1(
+              npRequireReportRow(reports[0]),
+              npRequireCommentRow(comment),
+            ),
+          ),
+        ),
       );
+    assert.ok(event, "The recorded report has no matching comment report event.");
+    const commentsPath = `/api/collections/forum-posts/${postId}/comments`;
+    async function hasPublicComment() {
+      let offset = 0;
+      while (true) {
+        const page = npRequireCommentListWire(
+          await readData(`${commentsPath}?order=oldest&offset=${offset}`),
+        );
+        if (page.comments.some((item) => item.id === targetId)) return true;
+        if (!page.hasNextPage) return false;
+        assert.ok(page.comments.length > 0);
+        offset += page.comments.length;
+      }
+    }
 
     const windowClosedAt = Date.parse(windowStartedAt) + communityPilotWindowMs;
     assert.ok(
@@ -427,46 +520,75 @@ try {
     let workerJobs: { collected: string; skipped: string } | undefined;
     if (pilot.moderationSchedule) {
       console.log("Waiting for scheduled Worker collection and the unchanged-window skip.");
-      ({ incidentId, workerJobs } = await waitForWorkerCollection(siteId, windowStartedAt));
+      ({ incidentId, workerJobs } = await waitForWorkerCollection(
+        siteId,
+        windowStartedAt,
+        event.id,
+      ));
     } else {
       const observation = await pilot.collect(windowStartedAt);
-      assert.equal(observation.acceptedFacts, 6);
-      assert.equal(observation.observations.length, 1, "Expected one advisory Incident.");
-      incidentId = observation.observations[0].incidentId;
+      assert.notEqual(observation.complete, false, "Collection must be complete before handoff.");
+      const candidates = observation.observations
+        .filter((item) => item.disposition !== "suppressed")
+        .map((item) => item.incidentId);
+      const selected = await reportIncident(siteId, windowStartedAt, event.id, candidates);
+      assert.ok(selected, "No collected Incident contains the recorded report event.");
+      incidentId = selected;
       const replay = await pilot.collect(windowStartedAt);
-      assert.deepEqual(
-        replay.observations.map(({ incidentId, disposition }) => ({ incidentId, disposition })),
-        [{ incidentId, disposition: "replayed" }],
-      );
+      assert.notEqual(replay.complete, false);
+      const replayed = replay.observations
+        .filter((item) => item.disposition === "replayed")
+        .map((item) => item.incidentId);
+      assert.equal(await reportIncident(siteId, windowStartedAt, event.id, replayed), incidentId);
     }
     const requester = await login("requester", false);
     const approver = await login("approver", false);
     const incidentPath = `/api/admin/agents/incidents/${incidentId}`;
-    const evidence = npRequireAgentIncidentEvidenceV1(
-      await readData(`${incidentPath}/evidence`, requester),
-    );
-    assert.equal(evidence.incidentId, incidentId);
-    const reportEvidence = evidence.items.find(
-      (item) => item.target?.id === targetId && item.observed?.reportFiled === true,
-    );
+    let reportEvidence;
+    for await (const evidence of staffPages(
+      `${incidentPath}/evidence`,
+      requester,
+      npRequireAgentIncidentEvidenceV1,
+    )) {
+      assert.equal(evidence.incidentId, incidentId);
+      reportEvidence = evidence.items.find((item) => item.eventId === event.id);
+      if (reportEvidence) break;
+    }
+    assert.equal(reportEvidence?.target?.id, targetId);
+    assert.equal(reportEvidence?.observed?.reportFiled, true);
     assert.equal(reportEvidence?.current?.report?.status, "unresolved");
     assert.ok(reportEvidence?.responseEligible);
-    const incident = async () =>
-      npRequireAgentIncidentStudioDetailV1(await readData(incidentPath, requester));
-    const feed = npRequireAgentIncidentNotificationsV1(
-      await readData("/api/admin/agents/incidents/notifications", requester),
-    );
-    const notices = feed.items.filter(
-      (item) => item.incidentId === incidentId && item.transition === "opened",
-    );
-    assert.equal(notices.length, 1, "Replay must not duplicate the Admin notification.");
+    const incident = async (responseCursor?: string) =>
+      npRequireAgentIncidentStudioDetailV1(
+        await readData(
+          responseCursor
+            ? `${incidentPath}?responseCursor=${encodeURIComponent(responseCursor)}`
+            : incidentPath,
+          requester,
+        ),
+      );
+    let openedNotifications = 0;
+    for await (const feed of staffPages(
+      "/api/admin/agents/incidents/notifications",
+      requester,
+      npRequireAgentIncidentNotificationsV1,
+    )) {
+      openedNotifications += feed.items.filter(
+        (item) => item.incidentId === incidentId && item.transition === "opened",
+      ).length;
+    }
+    assert.equal(openedNotifications, 1, "Replay must not duplicate the Admin notification.");
     assert.ok(await hasPublicComment());
 
     async function approveResponse(capability: NpAgentIncidentResponseCapabilityV1) {
-      const detail = await incident();
+      let detail = await incident();
       const matches = (item: { capabilityId: string; target: { id: string } }) =>
         item.capabilityId === capability && item.target.id === targetId;
-      const choice = detail.response?.choices.find(matches);
+      let choice = detail.response?.choices.find(matches);
+      while (!choice && detail.response?.nextCursor) {
+        detail = await incident(detail.response.nextCursor);
+        choice = detail.response?.choices.find(matches);
+      }
       assert.ok(choice, `Missing authorized ${capability} choice for the filed report.`);
       assert.ok(
         !detail.response?.plans.some(matches),
@@ -594,7 +716,7 @@ try {
       reports: reports.length,
       reportEventId: reportEvidence.eventId,
       reportResolvedAt: dismissed.resolvedAt,
-      openedNotifications: notices.length,
+      openedNotifications,
       ...(workerJobs ? { workerJobs } : {}),
       quarantine,
       restore,
@@ -605,7 +727,7 @@ try {
       },
     });
     console.log(
-      "Retained one Incident and notification, approved both actions and verified public restoration.",
+      "Verified the recorded report's Incident and notification, both approvals and public restoration.",
     );
   }
 } finally {
