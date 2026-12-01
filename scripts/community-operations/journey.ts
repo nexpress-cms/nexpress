@@ -51,6 +51,7 @@ import { finishPlanKey, readFinishRecovery, reviewFinishPlan } from "./finish-re
 import { dismissPilotReport } from "./report-dismissal.js";
 import { checkPilotQueue } from "./queue-follow-up.js";
 import { followUpPilotQuestion } from "./question-follow-up.js";
+import { createPilotHttpClient, type Session } from "./pilot-http.js";
 import { readPilotDailyReport } from "./daily-report.js";
 
 const [phase, directory, ...args] = process.argv.slice(2);
@@ -76,8 +77,7 @@ if (
 const origin = configuredOrigin;
 const pilot = communityPilot;
 const receipts = resolve(directory);
-type Session = { cookie: string; csrf: string };
-const anonymous: Session = { cookie: "", csrf: "" };
+const { request, login } = createPilotHttpClient(origin, password);
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -104,22 +104,7 @@ async function saveReceipt(name: string, value: Record<string, unknown>) {
   await createReceipt(resolve(receipts, name), value);
 }
 
-async function request(path: string, session = anonymous, body?: Record<string, unknown>) {
-  assert.ok(path.startsWith("/") && !path.startsWith("//"));
-  return fetch(`${origin}${path}`, {
-    redirect: "error",
-    method: body ? "POST" : "GET",
-    headers: {
-      cookie: session.cookie,
-      "x-csrf-token": session.csrf,
-      "content-type": "application/json",
-    },
-    body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(30_000),
-  });
-}
-
-async function readData(path: string, session = anonymous, body?: Record<string, unknown>) {
+async function readData(path: string, session?: Session, body?: Record<string, unknown>) {
   try {
     return await readOnce();
   } catch (error) {
@@ -138,19 +123,6 @@ async function readData(path: string, session = anonymous, body?: Record<string,
     }
     return value;
   }
-}
-
-async function login(user: string, member: boolean): Promise<Session> {
-  const response = await request(member ? "/api/members/login" : "/api/auth/login", anonymous, {
-    email: `${user}@example.test`,
-    password,
-  });
-  assert.ok(response.ok, `Password login failed for the ${member ? "member" : "staff"} fixture.`);
-  const csrfName = member ? "np-mb-csrf" : "np-csrf";
-  const pairs = response.headers.getSetCookie().map((cookie) => cookie.split(";", 1)[0]);
-  const csrf = pairs.find((pair) => pair.startsWith(`${csrfName}=`))?.slice(csrfName.length + 1);
-  assert.ok(csrf, "Expected the app's CSRF cookie after password login.");
-  return { cookie: pairs.join("; "), csrf };
 }
 
 // Only attached signals from the actual collection may identify the recorded report's Incident.
@@ -892,7 +864,7 @@ try {
           ...proof,
           dailyReport,
           nextAction:
-            "Run shift-summary.ts with this receipt directory to review recorded follow-ups. " +
+            "Run shift-summary.ts with this receipt directory to review recorded follow-ups. Add --live to compare the current daily report. " +
             (dailyReport.state === "available"
               ? "Review the two verified decisions in Agent Studio. Open the current daily report to choose an unanswered question. Run journey.ts answer with this receipt directory, its question path and a reply file. Review older unresolved reports in the queue. To dismiss one, run journey.ts dismiss-report with this receipt directory and the selected report path. To recheck a delayed queue, run journey.ts check-queue with this receipt directory and the selected Jobs link. Follow the report links to check sources with incomplete coverage."
               : "Review the two verified decisions in Agent Studio. Open the daily report path with a staff session to check remaining work."),
