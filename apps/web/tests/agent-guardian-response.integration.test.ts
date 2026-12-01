@@ -20,7 +20,10 @@ import {
   skipIfNoTestDb,
   truncateAll,
 } from "./harness.js";
-import { guardianResponseFixture } from "./agent-guardian-response-fixture.js";
+import {
+  guardianResponseFixture,
+  guardianResponseGate,
+} from "./agent-guardian-response-fixture.js";
 const subject = (siteId = "default") => ({
   kind: "opaque_actor_bucket" as const,
   ...createAgentGuardianActorProjectionV1({
@@ -193,18 +196,63 @@ describe.skipIf(skipIfNoTestDb())("Guardian approved temporary request limit lif
     expect((await f.db.select().from(npAgentApprovals))[0].state).toBe("approved");
     await expect(f.service.get({ ...f.input, siteId: "other-site" })).rejects.toThrow();
   });
-  it("serializes concurrent execution and cleanup, preserves exact canonical evidence under tampering", async () => {
-    const f = await guardianResponseFixture(),
-      p = await f.plan();
+  it("verifies an in-flight installation once on replay and preserves its evidence through cleanup", async () => {
+    const installed = guardianResponseGate();
+    let installs = 0;
+    const f = await guardianResponseFixture((adapter) => ({
+      ...adapter,
+      install: async (descriptor, context) => {
+        const first = ++installs === 1;
+        const receipt = await adapter.install(descriptor, context);
+        // The adapter has committed. Hold its response while the duplicate reads the effect.
+        if (first) await installed.wait();
+        return receipt;
+      },
+    }));
+    const p = await f.plan();
     await f.decide(p.approval.id);
-    const results = await Promise.allSettled([
-      f.service.execute({ ...f.input, command: p.execute }),
-      f.service.execute({ ...f.input, command: p.execute }),
-    ]);
-    expect(results.some((r) => r.status === "fulfilled")).toBe(true);
-    expect(await f.db.select().from(npAgentActorRestrictions)).toHaveLength(1);
-    expect(await f.db.select().from(npAgentRestrictionEnforcements)).toHaveLength(1);
+    const request = { ...f.input, command: p.execute };
+    const original = f.service.execute(request);
+    try {
+      await Promise.race([
+        installed.entered,
+        original.then(() => {
+          throw new Error(
+            "The original execution returned before the adapter confirmed installation.",
+          );
+        }),
+      ]);
+      expect(await f.db.select().from(npAgentActorRestrictions)).toMatchObject([
+        { sourceActionId: p.result.resourceId, state: "pending", installReceipt: null },
+      ]);
+      expect(await f.db.select().from(npAgentRestrictionEnforcements)).toMatchObject([
+        { state: "installed" },
+      ]);
+      expect(await f.service.execute(request)).toEqual({
+        resourceId: p.result.resourceId,
+        replayed: true,
+      });
+    } finally {
+      installed.release();
+      await original;
+    }
+    expect(await original).toEqual({ resourceId: p.result.resourceId, replayed: false });
+    expect(installs).toBe(1);
     const [row] = await f.db.select().from(npAgentActorRestrictions);
+    expect(row).toMatchObject({
+      state: "active",
+      installReceipt: {
+        restrictionId: row.id,
+        receipt: null,
+        verification: { state: "installed" },
+      },
+    });
+    expect(
+      await f.db
+        .select()
+        .from(npAuditEvents)
+        .where(eq(npAuditEvents.action, "agent.guardian_response.effect")),
+    ).toMatchObject([{ id: row.installReceipt?.auditEventId, targetId: f.input.incidentId }]);
     if (row.descriptor.subject.kind !== "opaque_actor_bucket")
       throw new Error("Expected network subject");
     const tampered = {
@@ -233,17 +281,43 @@ describe.skipIf(skipIfNoTestDb())("Guardian approved temporary request limit lif
       .where(eq(npAgentActorRestrictions.id, row.id));
     await f.service.reconcile({ siteId: "default" });
     expect((await f.db.select().from(npAgentActorRestrictions))[0].state).toBe("expired");
-    await f.db.execute(sql`select 1`);
   });
-  it("rechecks policy after the committed admission before dispatch and cleans unknown activation without claiming success", async () => {
+  it("consumes a concurrent approval once and keeps an uninstalled limit unconfirmed through expiry", async () => {
     const f = await guardianResponseFixture(),
       p = await f.plan();
     await f.decide(p.approval.id);
     f.revokeAfterStage();
-    await f.service.execute({ ...f.input, command: p.execute });
+    const request = { ...f.input, command: p.execute };
+    const results = await Promise.allSettled([
+      f.service.execute(request),
+      f.service.execute(request),
+    ]);
+    const admissions = results.flatMap((result) =>
+      result.status === "fulfilled" && !result.value.replayed ? [result.value] : [],
+    );
+    expect(admissions).toEqual([{ resourceId: p.result.resourceId, replayed: false }]);
+    expect(await f.service.reconcile({ siteId: f.input.siteId })).toEqual({
+      checked: 1,
+      resolved: 0,
+    });
     expect(await f.db.select().from(npAgentRestrictionEnforcements)).toEqual([]);
-    const [row] = await f.db.select().from(npAgentActorRestrictions);
-    expect(row.state).toBe("pending");
+    expect(await f.db.select().from(npAgentApprovals)).toMatchObject([
+      { id: p.approval.id, state: "consumed" },
+    ]);
+    expect(await f.db.select().from(npAgentActions)).toMatchObject([
+      { id: p.result.resourceId, state: "executing", verificationState: "unknown" },
+    ]);
+    const restrictions = await f.db.select().from(npAgentActorRestrictions);
+    expect(restrictions).toMatchObject([
+      {
+        sourceActionId: p.result.resourceId,
+        state: "pending",
+        installReceipt: null,
+        activatedAt: null,
+        lastErrorCode: "GUARDIAN_ENFORCEMENT_UNAVAILABLE",
+      },
+    ]);
+    const [row] = restrictions;
     f.setTime(new Date(row.expiresAt));
     await f.service.reconcile({ siteId: "default" });
     expect((await f.db.select().from(npAgentActorRestrictions))[0].state).toBe("expired");
