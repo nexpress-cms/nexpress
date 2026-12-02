@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { createPilotHttpClient } from "./pilot-http.js";
-import { type parsePilotDailyReport, readPilotDailyReport } from "./daily-report.js";
+import { type parsePilotDailyReport, readRequesterDailyReport } from "./daily-report.js";
 import { questionCheckRow } from "./question-check.js";
 import { questionFollowUpRow } from "./question-follow-up.js";
 import { reportCheckRow } from "./report-check.js";
@@ -39,13 +39,37 @@ function cardCount(card: Card) {
   return `${card.state === "partial" ? "at least " : ""}${card.count}`;
 }
 
-async function latestQueue(dir: string, name: string, handoff: Receipt): Promise<Row> {
+type Check = { checkedAt: string; row: Row; unconfirmed: boolean };
+
+function latestCheck(checks: Iterable<Check>, live: boolean) {
+  let latest: Check | undefined;
+  let lastKnown: Check | undefined;
+  for (const check of checks) {
+    if (!latest || check.checkedAt > latest.checkedAt) latest = check;
+    if (!check.unconfirmed && (!lastKnown || check.checkedAt > lastKnown.checkedAt))
+      lastKnown = check;
+  }
+  assert.ok(latest);
+  if (live && latest.unconfirmed && lastKnown)
+    return {
+      ...latest.row,
+      detail: `${latest.row.detail} · previously observed: ${lastKnown.row.detail}`,
+    };
+  return latest.row;
+}
+
+async function latestQueue(
+  dir: string,
+  name: string,
+  handoff: Receipt,
+  live: boolean,
+): Promise<Row> {
   const queue = name.slice("queue-follow-up-".length);
   assert.match(queue, /^[\w.-]+$/u);
   const href = `/admin/jobs?name=${queue}`;
   const files = await readdir(join(dir, name));
   assert.ok(files.includes("first.json"), `Missing first observation for ${queue}.`);
-  let latest: { checkedAt: string; row: Row } | undefined;
+  const checks = new Map<string, Check>();
   for (const file of files.filter((file) => file.endsWith(".json"))) {
     const check = await fromReceipt(
       dir,
@@ -78,16 +102,17 @@ async function latestQueue(dir: string, name: string, handoff: Receipt): Promise
           observedAt,
           detail,
         };
-        return { checkedAt: time, row };
+        return { checkedAt: time, row, unconfirmed: outcome === "unconfirmed" };
       },
     );
     // Concurrent readers can finish in the same millisecond. UUIDs do not order their observations.
-    if (!latest || check.checkedAt > latest.checkedAt) latest = check;
-    else if (check.checkedAt === latest.checkedAt && check.row.detail !== latest.row.detail) {
-      latest.row = {
+    const prior = checks.get(check.checkedAt);
+    if (prior && prior.row.detail !== check.row.detail) {
+      check.unconfirmed = true;
+      check.row = {
         card: "jobs",
         href,
-        observedAt: [latest.row.observedAt, check.row.observedAt]
+        observedAt: [prior.row.observedAt, check.row.observedAt]
           .filter((at) => at !== undefined)
           .sort()
           .at(-1),
@@ -95,9 +120,9 @@ async function latestQueue(dir: string, name: string, handoff: Receipt): Promise
         detail: `conflicting checks at ${check.checkedAt} · recheck queue`,
       };
     }
+    checks.set(check.checkedAt, check);
   }
-  assert.ok(latest);
-  return latest.row;
+  return latestCheck(checks.values(), live);
 }
 
 type Listings = Map<string, { card: Card["id"]; at: string }>;
@@ -208,11 +233,11 @@ async function readCurrentReport({ siteId, origin, buildId }: Shift) {
   );
   const deployedBuild = (await readFile(".next/BUILD_ID", "utf8")).trim();
   assert.ok(buildId === deployedBuild, "The handoff belongs to a different build.");
-  const { login, request } = createPilotHttpClient(configuredOrigin, password);
-  return readPilotDailyReport(siteId, origin, async (path) => {
-    const session = await login("requester", false);
-    return request(path, session);
-  });
+  return readRequesterDailyReport(
+    siteId,
+    origin,
+    createPilotHttpClient(configuredOrigin, password),
+  );
 }
 
 async function closeShift(dir: string, shift: ReturnType<typeof describeShift>) {
@@ -323,15 +348,21 @@ async function liveSummary(shift: ReturnType<typeof describeShift>) {
   for (const row of [...rows.values()].sort((a, b) => a.href.localeCompare(b.href))) {
     if (seen.has(row.href)) continue;
     const card = current?.cards.find(({ id }) => id === row.card);
-    let reason = "current report unavailable";
-    if (current) {
-      if (!card) reason = "card not included";
-      else if (card.state === "unavailable") reason = "source unavailable";
-      else if (row.observedAt && Date.parse(current.asOf) < Date.parse(row.observedAt))
-        reason = "report predates recorded evidence";
-      else reason = "absent from the current preview";
+    let group = unconfirmed;
+    let reason: string;
+    if (!current)
+      reason =
+        result.state === "available"
+          ? "report predates recorded evidence"
+          : "current report unavailable";
+    else if (!card) reason = "card not included";
+    else if (card.state === "unavailable") reason = "source unavailable";
+    else if (row.observedAt && Date.parse(current.asOf) < Date.parse(row.observedAt))
+      reason = "report predates recorded evidence";
+    else {
+      reason = "absent from the current preview";
+      if (row.verified) group = outcomes;
     }
-    const group = row.verified ? outcomes : unconfirmed;
     group.push(`  ${JSON.stringify(row.href)} — ${reason} · recorded: ${row.detail}`);
   }
   if (current)
@@ -358,14 +389,19 @@ async function shiftSummary(dir: string, mode?: "--live" | "--close") {
   );
   const shift = describeShift(original, closing);
   const { rows, lines, coverageNotes, handoff } = shift;
-  const checks = new Map<string, ReturnType<typeof reportCheckRow | typeof questionCheckRow>>();
+  const checks = new Map<string, Check[]>();
+  const live = mode === "--live";
   for (const entry of entries) {
     const { name } = entry;
     if (/^(?:question|report)-check-.*\.json$/u.test(name)) {
       const project = name.startsWith("question-check-") ? questionCheckRow : reportCheckRow;
-      const check = await fromReceipt(dir, name, (data) => project(name, data, handoff));
-      const prior = checks.get(check.href);
-      if (!prior || check.observedAt > prior.observedAt) checks.set(check.href, check);
+      const check = await fromReceipt(dir, name, (data) => {
+        const row = project(name, data, handoff);
+        return { row, checkedAt: row.observedAt, unconfirmed: data.state === "unconfirmed" };
+      });
+      const history = checks.get(check.row.href);
+      if (history) history.push(check);
+      else checks.set(check.row.href, [check]);
       continue;
     }
     let row: Row;
@@ -376,7 +412,7 @@ async function shiftSummary(dir: string, mode?: "--live" | "--close") {
       row = await fromReceipt(dir, name, (data) => project(name, data, handoff));
     } else if (name.startsWith("queue-follow-up-")) {
       assert.ok(entry.isDirectory(), `Expected a queue directory: ${JSON.stringify(name)}`);
-      row = await latestQueue(dir, name, handoff);
+      row = await latestQueue(dir, name, handoff, live);
     } else {
       if (/^question-follow-up(?:-.+)?\.json\.response$/u.test(name)) {
         assert.ok(
@@ -388,9 +424,14 @@ async function shiftSummary(dir: string, mode?: "--live" | "--close") {
     }
     rows.set(row.href, row);
   }
-  for (const check of checks.values()) {
+  for (const history of checks.values()) {
+    const check = latestCheck(history, live);
     const action = rows.get(check.href);
-    if (action?.observedAt && Date.parse(action.observedAt) > Date.parse(check.observedAt))
+    if (
+      action?.observedAt &&
+      check.observedAt &&
+      Date.parse(action.observedAt) > Date.parse(check.observedAt)
+    )
       continue;
     if (action && (!check.verified || check.card === "questions"))
       check.detail += ` · recorded: ${action.detail}`;

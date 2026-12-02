@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { readPilotDailyReport } from "./community-operations/daily-report.js";
+import { readRequesterDailyReport } from "./community-operations/daily-report.js";
 import { checkPilotQuestion } from "./community-operations/question-check.js";
 import { checkPilotReport } from "./community-operations/report-check.js";
 import { checkPilotQueue } from "./community-operations/queue-follow-up.js";
@@ -60,11 +60,16 @@ async function serveReport(
   t: TestContext,
   dir: string,
   reply: () => { status: number; body: unknown },
+  allowLogin = () => true,
 ) {
   const requests: string[] = [];
   const server = createServer((req, res) => {
     requests.push(`${req.method} ${req.url}`);
     if (req.method === "POST" && req.url === "/api/auth/login") {
+      if (!allowLogin()) {
+        res.writeHead(403).end();
+        return;
+      }
       res.setHeader("set-cookie", ["np-access=test-staff; HttpOnly", "np-csrf=test-csrf"]);
       res.end("{}");
     } else if (
@@ -349,6 +354,7 @@ void test("a live shift compares one authenticated preview with recorded actions
     limited.includes(`"${report}" — card not included`) &&
       limited.includes(`"${subject.href}" — source unavailable`),
   );
+  assert.ok(!limited.includes("Verified outcomes"));
   status = 403;
   response = { error: "private body" };
   const unavailable = await fetchOnce();
@@ -356,7 +362,10 @@ void test("a live shift compares one authenticated preview with recorded actions
     unavailable.includes("Current report unavailable (HTTP 403)") &&
       unavailable.includes("recorded: dismissed at handoff"),
   );
-  assert.doesNotMatch(unavailable, /new to the preview|Listed in current preview/);
+  assert.doesNotMatch(
+    unavailable,
+    /new to the preview|Listed in current preview|Verified outcomes/,
+  );
   status = 200;
   response = { ...current, siteId: "other-site" };
   assert.doesNotMatch(await fetchOnce(), /other-site|new to the preview|Listed in current preview/);
@@ -514,7 +523,13 @@ void test("a third shift carries earlier listings until a later verified outcome
     { ...card("jobs", []), state: "partial" },
   ]);
   let body = first;
-  const { origin, requests } = await serveReport(t, dir, () => ({ status: 200, body }));
+  let allowLogin = true;
+  const { origin, requests } = await serveReport(
+    t,
+    dir,
+    () => ({ status: 200, body }),
+    () => allowLogin,
+  );
   const initial = {
     ...handoff,
     origin,
@@ -568,20 +583,24 @@ void test("a third shift carries earlier listings until a later verified outcome
     resolvedAt: nextAt,
     resolvedByUserId: "staff",
   });
-  body = snapshot("2026-12-01T10:30:00.000Z", [card("questions", [other]), card("jobs", [])]);
+  body = snapshot("2026-12-01T10:30:00.000Z", [
+    card("questions", [other]),
+    card("reports", []),
+    card("jobs", []),
+  ]);
   const client = createPilotHttpClient(origin, "test-fixture");
-  const session = await client.login("requester", false);
-  const { result } = await checkPilotQueue({
-    receipts: dir,
-    siteId: deployment.siteId,
-    origin,
-    buildId: deployment.buildId,
-    href: subject.href,
-    siteJobQueues: [queue],
-    handoff: initial,
-    readReport: () =>
-      readPilotDailyReport(deployment.siteId, origin, (path) => client.request(path, session)),
-  });
+  const checkQueue = () =>
+    checkPilotQueue({
+      receipts: dir,
+      siteId: deployment.siteId,
+      origin,
+      buildId: deployment.buildId,
+      href: subject.href,
+      siteJobQueues: [queue],
+      handoff: initial,
+      readReport: () => readRequesterDailyReport(deployment.siteId, origin, client),
+    });
+  const { result } = await checkQueue();
   assert.deepEqual(result.before, { asOf: later, count: 2, coverage: "complete" });
   assert.equal(result.state, "cleared");
   assert.equal(result.change, -2);
@@ -593,6 +612,24 @@ void test("a third shift carries earlier listings until a later verified outcome
       assert.equal(result.stdout.split(href).length - 1, 1);
     }
   }
+
+  allowLogin = false;
+  requests.length = 0;
+  const denied = await checkQueue();
+  assert.equal(denied.result.state, "unconfirmed");
+  assert.deepEqual(denied.result.after, { asOf: null, coverage: "unavailable", count: null });
+  const failed = (await summary(origin)).stdout;
+  assert.deepEqual(requests, ["POST /api/auth/login", "POST /api/auth/login"]);
+  assert.doesNotMatch(failed, /Verified outcomes/);
+  const pending = failed.split("Needs confirmation")[1];
+  for (const [href, outcome] of subjects) {
+    assert.equal(failed.split(href).length - 1, 1);
+    const line = pending.split("\n").find((line) => line.includes(href));
+    assert.ok(line?.includes(outcome) && line.includes("current report unavailable"));
+  }
+  assert.ok(pending.includes(denied.result.checkedAt) && pending.includes(result.checkedAt));
+  allowLogin = true;
+  assert.equal((await checkQueue()).result.state, "cleared");
 
   const again = "2026-12-01T11:00:00.000Z";
   body = snapshot(again, [card("questions", [other]), card("jobs", [subject.href])]);
