@@ -48,6 +48,7 @@ import {
 } from "../../src/lib/community-operations-moderation-schedule.js";
 import { createReceipt, readReceipt as readOptionalReceipt } from "./receipts.js";
 import { finishPlanKey, readFinishRecovery, reviewFinishPlan } from "./finish-recovery.js";
+import { checkPilotReport } from "./report-check.js";
 import { dismissPilotReport } from "./report-dismissal.js";
 import { checkPilotQueue } from "./queue-follow-up.js";
 import { followUpPilotQuestion } from "./question-follow-up.js";
@@ -67,11 +68,12 @@ if (
       (args.length === 0 || (args.length === 1 && args[0] === "--two-questions"))) ||
     (phase === "finish" && args.length === 0) ||
     (phase === "answer" && (args.length === 0 || args.length === 2)) ||
-    ((phase === "dismiss-report" || phase === "check-queue") && args.length === 1)
+    ((phase === "dismiss-report" || phase === "check-report" || phase === "check-queue") &&
+      args.length === 1)
   )
 ) {
   throw new Error(
-    "Use the configured pilot with record <directory> [--two-questions], finish <directory>, answer <directory> [<question-path> <reply-file>], dismiss-report <directory> <report-path>, or check-queue <directory> <queue-path>.",
+    "Use the configured pilot with record <directory> [--two-questions], finish <directory>, answer <directory> [<question-path> <reply-file>], dismiss-report <directory> <report-path>, check-report <directory> <report-path>, or check-queue <directory> <queue-path>.",
   );
 }
 const origin = configuredOrigin;
@@ -243,8 +245,9 @@ try {
     deployed?.settings.siteUrl && new URL(deployed.settings.siteUrl).origin === origin,
     "Site identity does not match the deployment.",
   );
-  // Queue readiness may itself be degraded when staff need the report's unavailable state.
-  if (phase !== "check-queue") assert.equal((await request("/api/health/ready")).status, 200);
+  // Read-only rechecks use their own source even when overall readiness is degraded.
+  if (phase !== "check-queue" && phase !== "check-report")
+    assert.equal((await request("/api/health/ready")).status, 200);
   const buildId = (await readFile(".next/BUILD_ID", "utf8")).trim();
   assert.ok(buildId);
 
@@ -377,43 +380,57 @@ try {
     console.log(
       `${result.subject.queue} — ${result.state}. Baseline ${describe(result.before)}. Current observation ${describe(result.after)} (${result.after.asOf ?? "report time unavailable"}). Saved ${path}`,
     );
-  } else if (phase === "dismiss-report") {
+  } else if (phase === "dismiss-report" || phase === "check-report") {
     const prefix = "/admin/community/reports?reportId=";
-    assert.ok(args[0].startsWith(prefix), "Select a report path from the current daily report.");
+    assert.ok(args[0].startsWith(prefix), "Select a report link from the report queue.");
     const reportId = uuid(args[0].slice(prefix.length));
     const handoff = await readReceipt("operations-handoff.json");
-    const requester = await login("requester", false);
-    const staff = npRequireStaffSessionUser((await readData("/api/auth/me", requester)).user);
-    assert.equal(staff.id, process.env.NP_COMMUNITY_PILOT_STAFF_ID);
-    const result = await dismissPilotReport({
-      siteId,
-      origin,
-      buildId,
-      receipts,
-      reportId,
-      staffUserId: staff.id,
-      handoff,
-      readReport: () => readPilotDailyReport(siteId, origin, (path) => request(path, requester)),
-      readRow: async () => {
-        const page = npRequireModerationReportPageWire(
-          await readData(`/api/admin/community/reports?reportId=${reportId}&status=all`, requester),
-        );
-        assert.ok(
-          page.totalDocs === 1 && page.docs.length === 1,
-          "The selected report is missing from the queue.",
-        );
-        return page.docs[0];
-      },
-      dismiss: async () =>
-        npRequireReportWireRow(
-          await readData(`/api/admin/community/reports/${reportId}/resolve`, requester, {
-            action: "dismiss",
-          }),
-        ),
-    });
-    console.log(
-      `Verified dismissal of report ${result.reportId} by ${result.resolvedByUserId} at ${result.resolvedAt}.`,
-    );
+    async function readRow(requester: Session) {
+      const page = npRequireModerationReportPageWire(
+        await readData(`/api/admin/community/reports?reportId=${reportId}&status=all`, requester),
+      );
+      assert.ok(
+        page.totalDocs === 1 && page.docs.length === 1,
+        "The selected report is missing from the queue.",
+      );
+      return page.docs[0];
+    }
+    if (phase === "check-report") {
+      const checked = await checkPilotReport({
+        receipts,
+        siteId,
+        origin,
+        buildId,
+        reportId,
+        handoff,
+        readRow: async () => readRow(await login("requester", false)),
+      });
+      console.log(`${checked.href} — ${checked.detail}`);
+    } else {
+      const requester = await login("requester", false);
+      const staff = npRequireStaffSessionUser((await readData("/api/auth/me", requester)).user);
+      assert.equal(staff.id, process.env.NP_COMMUNITY_PILOT_STAFF_ID);
+      const result = await dismissPilotReport({
+        siteId,
+        origin,
+        buildId,
+        receipts,
+        reportId,
+        staffUserId: staff.id,
+        handoff,
+        readReport: () => readPilotDailyReport(siteId, origin, (path) => request(path, requester)),
+        readRow: () => readRow(requester),
+        dismiss: async () =>
+          npRequireReportWireRow(
+            await readData(`/api/admin/community/reports/${reportId}/resolve`, requester, {
+              action: "dismiss",
+            }),
+          ),
+      });
+      console.log(
+        `Verified dismissal of report ${result.reportId} by ${result.resolvedByUserId} at ${result.resolvedAt}.`,
+      );
+    }
   } else if (phase === "answer") {
     const saved = await readReceipt("recorded.json");
     assert.deepEqual([saved.siteId, saved.origin, saved.buildId], [siteId, origin, buildId]);
@@ -866,7 +883,7 @@ try {
           nextAction:
             "Run shift-summary.ts with this receipt directory to review recorded follow-ups. Use --live to compare the current daily report and --close at shift end to save the next comparison baseline. " +
             (dailyReport.state === "available"
-              ? "Review the two verified decisions in Agent Studio. Open the current daily report to choose an unanswered question. Run journey.ts answer with this receipt directory, its question path and a reply file. Review older unresolved reports in the queue. To dismiss one, run journey.ts dismiss-report with this receipt directory and the selected report path. To recheck a delayed queue, run journey.ts check-queue with this receipt directory and the selected Jobs link. Follow the report links to check sources with incomplete coverage."
+              ? "Review the two verified decisions in Agent Studio. Open the current daily report to choose an unanswered question. Run journey.ts answer with this receipt directory, its question path and a reply file. Use journey.ts check-report with a saved report link to look up its current status. To dismiss one, run journey.ts dismiss-report with this receipt directory and the selected report path. To recheck a delayed queue, run journey.ts check-queue with this receipt directory and the selected Jobs link. Follow the report links to check sources with incomplete coverage."
               : "Review the two verified decisions in Agent Studio. Open the daily report path with a staff session to check remaining work."),
         });
       } catch (error) {

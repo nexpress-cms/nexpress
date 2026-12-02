@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { link, lstat, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 export function receiptObject(value: unknown): asserts value is Record<string, unknown> {
   assert.ok(value && typeof value === "object" && !Array.isArray(value), "Invalid pilot receipt.");
@@ -43,6 +44,37 @@ export function assertSameDeployment(
       data.origin === handoff.origin &&
       data.buildId === handoff.buildId,
   );
+}
+
+export function receiptTimestamp(value: unknown) {
+  assert.ok(typeof value === "string" && Number.isFinite(Date.parse(value)));
+  return new Date(value).toISOString();
+}
+
+export function receiptId(value: unknown) {
+  assert.ok(
+    typeof value === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(value),
+  );
+  return value;
+}
+
+export async function createMatchingReceipt(
+  dir: string,
+  name: string,
+  contents: Record<string, unknown>,
+  conflict: string,
+) {
+  try {
+    await createReceipt(join(dir, name), contents);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    const matches = await fromReceipt(dir, name, (existing) =>
+      isDeepStrictEqual(existing, contents),
+    );
+    assert.ok(matches, conflict);
+    return false;
+  }
 }
 
 export function replaceReceipt(path: string, receipt: Record<string, unknown>) {

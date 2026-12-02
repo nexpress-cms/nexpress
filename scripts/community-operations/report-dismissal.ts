@@ -3,7 +3,13 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { NpReportWireRow } from "@nexpress/core/community-contract";
 import type { readPilotDailyReport } from "./daily-report.js";
-import { readReceipt, replaceReceipt } from "./receipts.js";
+import {
+  assertSameDeployment,
+  readReceipt,
+  replaceReceipt,
+  receiptId,
+  receiptTimestamp,
+} from "./receipts.js";
 
 type DailyReport = Awaited<ReturnType<typeof readPilotDailyReport>>;
 
@@ -15,6 +21,31 @@ function reportPreview(report: DailyReport, siteId: string) {
   const card = report.cards.find(({ id }) => id === "reports");
   assert.ok(card?.state === "complete" && card.items, "The reports card is unavailable.");
   return card.items;
+}
+
+export function reportDismissalRow(
+  name: string,
+  data: Record<string, unknown>,
+  handoff: Record<string, unknown>,
+) {
+  assertSameDeployment(data, handoff);
+  assert.ok(data.state === "pending" || data.state === "verified");
+  const verified = data.state === "verified";
+  const report = receiptId(data.reportId);
+  assert.ok(name === `report-dismissal-${report}.json` && data.action === "dismiss");
+  const staff = verified ? data.resolvedByUserId : data.requestedByUserId;
+  assert.ok(typeof staff === "string" && staff);
+  const observedAt = verified ? receiptTimestamp(data.resolvedAt) : undefined;
+  const detail = observedAt
+    ? `dismissed · resolved at ${observedAt}`
+    : "dismissal pending verification · time unrecorded";
+  return {
+    card: "reports" as const,
+    href: `/admin/community/reports?reportId=${report}`,
+    verified,
+    observedAt,
+    detail,
+  };
 }
 
 export async function dismissPilotReport(input: {
