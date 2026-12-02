@@ -217,11 +217,12 @@ pnpm exec tsx scripts/community-operations/shift-summary.ts "$pilot_receipts"
 
 The command reads local files and prints to standard output. It works with the
 web server and Worker stopped. **Needs follow-up** includes pending replies and
-dismissals, delayed or unconfirmed queues, and handoff preview links with no
+dismissals, delayed or unconfirmed queues, and saved preview links with no
 subsequent receipt. **Verified outcomes** includes confirmed replies, dismissed
 reports and queues last observed clear within the report window.
 
-Counts at the top come from the daily report saved at handoff. A reply shows
+Counts at the top come from the most recent shift close, or from the original
+handoff on the first shift. A reply shows
 the saved report time, a dismissal shows its resolution time, and a queue shows
 its latest check time and the report time when available. A pending dismissal
 has no recorded time. A later unavailable queue check supersedes an earlier
@@ -239,13 +240,36 @@ pnpm exec tsx scripts/community-operations/shift-summary.ts "$pilot_receipts" --
 
 Live mode checks the handoff site, origin and local build ID, signs in as the
 pilot requester, and reads the staff daily report once. **Listed in current
-preview** shows which links have appeared since the handoff preview and the
+preview** shows which links have appeared since that saved preview and the
 last recorded action for each. A newly listed link can belong to older work.
 **Needs confirmation** keeps earlier items that dropped out of the preview,
 and identifies partial, unavailable or truncated coverage. When the read fails,
 or a report predates the recorded evidence, the output keeps the historical
 result and marks the current status unconfirmed. Both modes print to standard
 output and leave the receipts intact.
+
+### Close a shift
+
+At the end of the shift, use the same pilot settings and receipt directory.
+
+```sh
+pnpm exec tsx scripts/community-operations/shift-summary.ts "$pilot_receipts" --close
+```
+
+The command reads the staff report once and saves it in a private
+`shift-close-<report-time-in-milliseconds>.json` file. The next offline
+summary and live comparison use the close with the newest report timestamp.
+For example, a question listed at close appears as **still listed** on the
+next live read. A question first seen afterward is **new to the preview**.
+The original handoff and follow-up receipts still supply the action history.
+
+The close records each card's coverage. A partial card keeps its lower bound,
+and an unavailable or omitted card supplies no comparison for that category.
+If the read fails, every source is unavailable, or the report predates the
+saved evidence, the command exits with an error and keeps the last close.
+Concurrent saves of the same report share one file. If two different reports
+have the same timestamp, the first saved report is preserved and the conflict
+is reported.
 
 ## Answer a question from the current report
 

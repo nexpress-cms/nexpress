@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,10 +30,10 @@ async function fixture(t: TestContext) {
   return {
     dir,
     write: (name: string, value: unknown) => writeFile(join(dir, name), JSON.stringify(value)),
-    summary: (liveOrigin?: string) =>
+    summary: (liveOrigin?: string, mode: "--live" | "--close" = "--live") =>
       run(
         process.execPath,
-        ["--import", import.meta.resolve("tsx"), script, dir, ...(liveOrigin ? ["--live"] : [])],
+        ["--import", import.meta.resolve("tsx"), script, dir, ...(liveOrigin ? [mode] : [])],
         {
           cwd: dir,
           env: {
@@ -49,6 +49,41 @@ async function fixture(t: TestContext) {
         },
       ),
   };
+}
+
+async function serveReport(
+  t: TestContext,
+  dir: string,
+  reply: () => { status: number; body: unknown },
+) {
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    requests.push(`${req.method} ${req.url}`);
+    if (req.method === "POST" && req.url === "/api/auth/login") {
+      res.setHeader("set-cookie", ["np-access=test-staff; HttpOnly", "np-csrf=test-csrf"]);
+      res.end("{}");
+    } else if (
+      req.method === "GET" &&
+      req.url === "/api/admin/ops/community-daily-report" &&
+      req.headers.cookie === "np-access=test-staff; np-csrf=test-csrf"
+    ) {
+      const { status, body } = reply();
+      res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+    } else res.writeHead(404).end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(
+    () =>
+      new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      ),
+  );
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const origin = `http://127.0.0.1:${address.port}`;
+  await mkdir(join(dir, ".next"));
+  await writeFile(join(dir, ".next/BUILD_ID"), deployment.buildId + "\n");
+  return { origin, requests };
 }
 
 void test("a shift reads mixed historical outcomes and reservations without modifying private receipts", async (t) => {
@@ -206,7 +241,6 @@ void test("simultaneous conflicting queue checks and an unverified reply remain 
 
 void test("a live shift compares one authenticated preview with recorded actions and keeps missing or unreadable work unconfirmed", async (t) => {
   const { dir, write, summary } = await fixture(t);
-  const requests: string[] = [];
   const question = `/boards/questions/${firstId}`;
   const newQuestion = `/boards/questions/${secondId}`;
   const report = `/admin/community/reports?reportId=${secondId}`;
@@ -242,31 +276,7 @@ void test("a live shift compares one authenticated preview with recorded actions
   };
   let response: unknown = current;
   let status = 200;
-  const server = createServer((req, res) => {
-    requests.push(`${req.method} ${req.url}`);
-    if (req.method === "POST" && req.url === "/api/auth/login") {
-      res.setHeader("set-cookie", ["np-access=test-staff; HttpOnly", "np-csrf=test-csrf"]);
-      res.end("{}");
-    } else if (
-      req.method === "GET" &&
-      req.url === "/api/admin/ops/community-daily-report" &&
-      req.headers.cookie === "np-access=test-staff; np-csrf=test-csrf"
-    ) {
-      res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(response));
-    } else res.writeHead(404).end();
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(
-    () =>
-      new Promise<void>((resolve, reject) =>
-        server.close((error) => (error ? reject(error) : resolve())),
-      ),
-  );
-  const address = server.address();
-  assert.ok(address && typeof address === "object");
-  const origin = `http://127.0.0.1:${address.port}`;
-  await mkdir(join(dir, ".next"));
-  await writeFile(join(dir, ".next/BUILD_ID"), deployment.buildId + "\n");
+  const { origin, requests } = await serveReport(t, dir, () => ({ status, body: response }));
   const saved = {
     ...handoff,
     origin,
@@ -365,5 +375,102 @@ void test("a live shift compares one authenticated preview with recorded actions
   requests.length = 0;
   await writeFile(join(dir, ".next/BUILD_ID"), "other-build");
   await assert.rejects(summary(origin), /different build/);
+  assert.deepEqual(requests, []);
+});
+
+void test("a shift close becomes the next comparison, and a failed or conflicting close preserves the last report", async (t) => {
+  const { dir, write, summary } = await fixture(t);
+  const first = `/boards/questions/${firstId}`;
+  const second = `/boards/questions/${secondId}`;
+  const snapshot = (at: string, links: string[]) => ({
+    state: "available",
+    schemaVersion: "np.community-daily-ops.v1",
+    siteId: deployment.siteId,
+    asOf: at,
+    cards: [
+      {
+        id: "questions",
+        title: "Questions",
+        description: "",
+        count: links.length,
+        state: "complete",
+        items: links.map((href) => ({ href, label: "private question title" })),
+      },
+      { id: "jobs", title: "Jobs", description: "", count: null, state: "unavailable" },
+    ],
+  });
+  let body: unknown = snapshot(later, [first]);
+  let status = 200;
+  const { origin, requests } = await serveReport(t, dir, () => ({ status, body }));
+  await write("operations-handoff.json", { ...handoff, origin, dailyReport: snapshot(asOf, []) });
+  const original = await readFile(join(dir, "operations-handoff.json"), "utf8");
+  const close = () => summary(origin, "--close");
+  const closes = () =>
+    readdir(dir).then((names) => names.filter((name) => name.startsWith("shift-close-")).sort());
+  const [a, b] = await Promise.all([close(), close()]);
+  assert.ok([a.stdout, b.stdout].some((line) => line.includes("Saved shift close")));
+  assert.ok([a.stdout, b.stdout].some((line) => line.includes("Shift already closed")));
+  assert.equal(
+    requests.filter((req) => req === "GET /api/admin/ops/community-daily-report").length,
+    2,
+  );
+  const [firstClose] = await closes();
+  assert.deepEqual(await closes(), [firstClose]);
+  assert.equal((await stat(join(dir, firstClose))).mode & 0o777, 0o600);
+  const nextAt = "2026-12-01T10:00:00.000Z";
+  body = snapshot(nextAt, [first, second]);
+  const comparison = (await summary(origin)).stdout;
+  assert.ok(comparison.includes(`Previous shift close at ${later}`));
+  assert.ok(comparison.includes(`"${first}" — still listed`));
+  assert.ok(comparison.includes(`"${second}" — new to the preview`));
+  assert.doesNotMatch(comparison, /private question title/);
+  assert.deepEqual(await closes(), [firstClose]);
+  assert.match((await close()).stdout, /Saved shift close/);
+
+  const saved = await closes();
+  assert.equal(saved.length, 2);
+  const contents = async () =>
+    Promise.all((await closes()).map((name) => readFile(join(dir, name), "utf8")));
+  const savedBytes = await contents();
+  status = 503;
+  await assert.rejects(close(), /No shift close saved/);
+  status = 200;
+  body = snapshot(asOf, []);
+  await assert.rejects(close(), /predates recorded evidence/);
+  body = snapshot(nextAt, []);
+  await assert.rejects(close(), /different shift close already exists/);
+  body = { ...snapshot(nextAt, []), siteId: "other" };
+  await assert.rejects(close(), /No shift close saved/);
+  const readable = snapshot("2026-12-01T11:00:00Z", [second]);
+  body = {
+    ...readable,
+    cards: readable.cards.map((card) => ({ ...card, count: null, state: "unavailable" })),
+  };
+  await assert.rejects(close(), /No shift close saved/);
+  assert.deepEqual(await closes(), saved);
+  assert.deepEqual(await contents(), savedBytes);
+  body = readable;
+  const afterFailure = (await summary(origin)).stdout;
+  assert.ok(afterFailure.includes(`Previous shift close at ${nextAt}`));
+  assert.ok(
+    afterFailure.includes(`"${second}" — still listed`) &&
+      afterFailure.includes(`"${first}" — absent from the current preview`),
+  );
+  requests.length = 0;
+  const offline = (await summary()).stdout;
+  assert.ok(
+    offline.includes(`Previous shift close at ${nextAt}`) &&
+      offline.includes(first) &&
+      offline.includes(second),
+  );
+  assert.ok(offline.includes("unavailable coverage at shift close"));
+  assert.deepEqual(requests, []);
+  assert.equal(await readFile(join(dir, "operations-handoff.json"), "utf8"), original);
+
+  const foreign: unknown = JSON.parse(savedBytes[1]);
+  assert.ok(foreign && typeof foreign === "object");
+  await write(saved[1], { ...foreign, buildId: "foreign-build" });
+  await assert.rejects(summary(origin), /invalid or mismatched receipt/);
+  await assert.rejects(close(), /invalid or mismatched receipt/);
   assert.deepEqual(requests, []);
 });

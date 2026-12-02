@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { lstat, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { createPilotHttpClient } from "./pilot-http.js";
 import { parsePilotDailyReport, readPilotDailyReport } from "./daily-report.js";
 import { queueDelayState } from "./queue-follow-up.js";
-import { readReceipt, receiptObject } from "./receipts.js";
+import { createReceipt, readReceipt, receiptObject } from "./receipts.js";
 
 type Receipt = Record<string, unknown>;
 type Report = ReturnType<typeof parsePilotDailyReport>;
@@ -160,10 +161,25 @@ async function latestQueue(dir: string, name: string, handoff: Receipt): Promise
   return latest.row;
 }
 
+function rememberPreview(rows: Map<string, Row>, report: Report) {
+  const observedAt = timestamp(report.asOf);
+  for (const card of report.cards) {
+    if (card.state === "unavailable") continue;
+    for (const { href } of card.items ?? []) {
+      if (rows.get(href)?.verified) continue;
+      rows.set(href, {
+        card: card.id,
+        href,
+        observedAt,
+        verified: false,
+        detail: `no follow-up recorded · listed at ${observedAt}`,
+      });
+    }
+  }
+}
+
 function startShift(data: Receipt) {
   const rows = new Map<string, Row>();
-  const lines: string[] = [];
-  const coverageNotes: string[] = [];
   assert.ok(
     data.schemaVersion === "np.community-operations-pilot.v1" &&
       data.scope === "isolated-community-pilot",
@@ -171,44 +187,13 @@ function startShift(data: Receipt) {
   const { siteId, buildId, origin, dailyReport } = data;
   assert.ok(typeof siteId === "string" && siteId && typeof buildId === "string" && buildId);
   assert.ok(typeof origin === "string" && new URL(origin).origin === origin);
-  lines.push(
-    `Recorded handoff for ${JSON.stringify(siteId)} at ${origin} (build ${JSON.stringify(buildId)})`,
-  );
   if (dailyReport !== undefined) receiptObject(dailyReport);
   const report =
     dailyReport?.state === "available"
       ? parsePilotDailyReport(dailyReport, siteId, origin)
       : undefined;
-  if (report) {
-    lines.push(`Daily report at ${timestamp(report.asOf)}`);
-    for (const card of report.cards) {
-      lines.push(`  ${card.id}: ${cardCount(card)} (${card.state})`);
-      const items = card.items ?? [];
-      if (card.state !== "complete") {
-        coverageNotes.push(
-          `  ${card.id} — ${card.state} coverage at handoff; refresh the daily report.`,
-        );
-      } else if (card.id !== "jobs" && card.count !== null && card.count > items.length) {
-        coverageNotes.push(
-          `  ${card.id} — handoff lists ${items.length} of ${card.count}; review the current report.`,
-        );
-      }
-      for (const { href } of items) {
-        rows.set(href, {
-          card: card.id,
-          href,
-          observedAt: report.asOf,
-          verified: false,
-          detail: `no follow-up recorded · listed at ${timestamp(report.asOf)}`,
-        });
-      }
-    }
-  } else {
-    assert.ok(!dailyReport || dailyReport.state === "unavailable");
-    coverageNotes.push(
-      "  Daily report unavailable or unrecorded at handoff; refresh the daily report.",
-    );
-  }
+  if (report) rememberPreview(rows, report);
+  else assert.ok(!dailyReport || dailyReport.state === "unavailable");
   if (data.reportId !== undefined || data.reportResolvedAt !== undefined) {
     const observedAt = timestamp(data.reportResolvedAt);
     const href = `/admin/community/reports?reportId=${id(data.reportId)}`;
@@ -220,10 +205,76 @@ function startShift(data: Receipt) {
       detail: `dismissed at handoff · resolved at ${observedAt}`,
     });
   }
-  return { rows, lines, coverageNotes, handoff: data, siteId, origin, buildId, report };
+  return { rows, handoff: data, siteId, origin, buildId, report };
 }
 
-async function readCurrentReport({ siteId, origin, buildId }: ReturnType<typeof startShift>) {
+type Shift = ReturnType<typeof startShift>;
+const closeSchema = "np.community-shift-close.v1";
+
+function closeName(asOf: string) {
+  return `shift-close-${Date.parse(asOf)}.json`;
+}
+
+async function lastClose(dir: string, names: Set<string>, shift: Shift) {
+  let latest = -Infinity;
+  for (const name of names) {
+    if (!name.startsWith("shift-close-") || !name.endsWith(".json")) continue;
+    const time = Number(name.slice("shift-close-".length, -".json".length));
+    assert.ok(
+      Number.isSafeInteger(time) && name === `shift-close-${time}.json`,
+      `Invalid shift close filename: ${JSON.stringify(name)}.`,
+    );
+    latest = Math.max(latest, time);
+  }
+  if (latest === -Infinity) return undefined;
+  const name = `shift-close-${latest}.json`;
+  return fromReceipt(dir, name, (saved) => {
+    assert.equal(saved.schemaVersion, closeSchema);
+    sameDeployment(saved, shift.handoff);
+    receiptObject(saved.dailyReport);
+    assert.equal(saved.dailyReport.state, "available");
+    const report = parsePilotDailyReport(saved.dailyReport, shift.siteId, shift.origin);
+    assert.ok(
+      closeName(report.asOf) === name && report.cards.some((card) => card.state !== "unavailable"),
+    );
+    assert.ok(!shift.report || latest >= Date.parse(shift.report.asOf));
+    return report;
+  });
+}
+
+function describeShift(shift: Shift, closing: Report | undefined) {
+  const { siteId, origin, buildId } = shift;
+  const lines = [
+    `Recorded handoff for ${JSON.stringify(siteId)} at ${origin} (build ${JSON.stringify(buildId)})`,
+  ];
+  const coverageNotes: string[] = [];
+  const source = closing ? "shift close" : "handoff";
+  const baseline = closing ?? shift.report;
+  if (baseline) {
+    lines.push(
+      `${closing ? "Previous shift close" : "Daily report"} at ${timestamp(baseline.asOf)}`,
+    );
+    for (const card of baseline.cards) {
+      lines.push(`  ${card.id}: ${cardCount(card)} (${card.state})`);
+      const length = card.items?.length ?? 0;
+      if (card.state !== "complete") {
+        coverageNotes.push(
+          `  ${card.id} — ${card.state} coverage at ${source}; refresh the daily report.`,
+        );
+      } else if (card.id !== "jobs" && card.count !== null && card.count > length) {
+        coverageNotes.push(
+          `  ${card.id} — ${source} lists ${length} of ${card.count}; review the current report.`,
+        );
+      }
+    }
+  } else
+    coverageNotes.push(
+      "  Daily report unavailable or unrecorded at handoff; refresh the daily report.",
+    );
+  return { ...shift, baseline, source, lines, coverageNotes };
+}
+
+async function readCurrentReport({ siteId, origin, buildId }: Shift) {
   const configuredOrigin = process.env.SITE_URL;
   const password = process.env.NP_COMMUNITY_PILOT_PASSWORD;
   assert.ok(
@@ -243,24 +294,57 @@ async function readCurrentReport({ siteId, origin, buildId }: ReturnType<typeof 
   });
 }
 
-function previewChange(baseline: Card | undefined, href: string) {
+async function closeShift(dir: string, shift: ReturnType<typeof describeShift>) {
+  const report = await readCurrentReport(shift);
+  assert.ok(
+    report.state === "available" && report.cards.some((card) => card.state !== "unavailable"),
+    "Could not read a usable current report. No shift close saved.",
+  );
+  const time = Date.parse(report.asOf);
+  assert.ok(
+    (!shift.baseline || time >= Date.parse(shift.baseline.asOf)) &&
+      [...shift.rows.values()].every(
+        (row) => !row.observedAt || time >= Date.parse(row.observedAt),
+      ),
+    "The report predates recorded evidence. No shift close saved.",
+  );
+  const name = closeName(report.asOf);
+  const saved = {
+    schemaVersion: closeSchema,
+    siteId: shift.siteId,
+    origin: shift.origin,
+    buildId: shift.buildId,
+    dailyReport: { ...report, asOf: timestamp(report.asOf) },
+  };
+  try {
+    await createReceipt(join(dir, name), saved);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    const matches = await fromReceipt(dir, name, (existing) => isDeepStrictEqual(existing, saved));
+    assert.ok(matches, "A different shift close already exists at this report time.");
+    return `Shift already closed at ${timestamp(report.asOf)}.`;
+  }
+  return `Saved shift close at ${timestamp(report.asOf)}.`;
+}
+
+function previewChange(baseline: Card | undefined, href: string, source: string) {
   if (!baseline || baseline.state === "unavailable" || (!baseline.items && baseline.count !== 0))
-    return "listed now; handoff preview unavailable";
+    return `listed now; ${source} preview unavailable`;
   return baseline.items?.some((item) => item.href === href) ? "still listed" : "new to the preview";
 }
 
-async function liveSummary(shift: ReturnType<typeof startShift>) {
-  const { rows, lines, report: handoff } = shift;
+async function liveSummary(shift: ReturnType<typeof describeShift>) {
+  const { rows, lines, baseline, source } = shift;
   const result = await readCurrentReport(shift);
   let current: Report | undefined;
-  if (!handoff) lines.push("Daily report unavailable or unrecorded at handoff.");
+  if (!baseline) lines.push("Daily report unavailable or unrecorded at handoff.");
   lines.push("");
   if (result.state !== "available") {
     const status = "httpStatus" in result ? ` (HTTP ${result.httpStatus})` : "";
     lines.push(`Current report unavailable${status}. Check the staff session and daily report.`);
-  } else if (handoff && Date.parse(result.asOf) < Date.parse(handoff.asOf)) {
+  } else if (baseline && Date.parse(result.asOf) < Date.parse(baseline.asOf)) {
     lines.push(
-      `Report at ${timestamp(result.asOf)} predates the handoff. Refresh to confirm current work.`,
+      `Report at ${timestamp(result.asOf)} predates the ${source}. Refresh to confirm current work.`,
     );
   } else {
     current = result;
@@ -285,7 +369,7 @@ async function liveSummary(shift: ReturnType<typeof startShift>) {
         );
       }
       if (card.state === "unavailable") continue;
-      const baseline = handoff?.cards.find(({ id }) => id === card.id);
+      const previousCard = baseline?.cards.find(({ id }) => id === card.id);
       for (const item of items) {
         const previous = rows.get(item.href);
         const link = JSON.stringify(item.href);
@@ -300,7 +384,7 @@ async function liveSummary(shift: ReturnType<typeof startShift>) {
           );
           continue;
         }
-        const change = previewChange(baseline, item.href);
+        const change = previewChange(previousCard, item.href, source);
         const count =
           item.count === undefined
             ? ""
@@ -341,11 +425,14 @@ async function liveSummary(shift: ReturnType<typeof startShift>) {
   return lines.join("\n");
 }
 
-async function shiftSummary(dir: string, live: boolean) {
-  const shift = await fromReceipt(dir, "operations-handoff.json", startShift);
-  const { rows, lines, coverageNotes, handoff } = shift;
+async function shiftSummary(dir: string, mode?: "--live" | "--close") {
+  const original = await fromReceipt(dir, "operations-handoff.json", startShift);
   const entries = await readdir(dir, { withFileTypes: true });
   const names = new Set(entries.map(({ name }) => name));
+  const closing = await lastClose(dir, names, original);
+  if (closing) rememberPreview(original.rows, closing);
+  const shift = describeShift(original, closing);
+  const { rows, lines, coverageNotes, handoff } = shift;
   for (const entry of entries) {
     const { name } = entry;
     let row: Row;
@@ -365,7 +452,8 @@ async function shiftSummary(dir: string, live: boolean) {
     }
     rows.set(row.href, row);
   }
-  if (live) return liveSummary(shift);
+  if (mode === "--live") return liveSummary(shift);
+  if (mode === "--close") return closeShift(dir, shift);
   for (const verified of [false, true]) {
     lines.push("", verified ? "Verified outcomes" : "Needs follow-up");
     const group = [...rows.values()]
@@ -378,13 +466,12 @@ async function shiftSummary(dir: string, live: boolean) {
   return lines.join("\n");
 }
 
-const [directory, ...extra] = process.argv.slice(2);
-const live = extra.length === 1 && extra[0] === "--live";
-if (!directory || (extra.length && !live)) {
-  console.error("Usage: shift-summary.ts <receipt-directory> [--live]");
+const [directory, mode, ...extra] = process.argv.slice(2);
+if (!directory || extra.length || (mode !== undefined && mode !== "--live" && mode !== "--close")) {
+  console.error("Usage: shift-summary.ts <receipt-directory> [--live | --close]");
   process.exitCode = 1;
 } else {
-  shiftSummary(directory, live).then(
+  shiftSummary(directory, mode).then(
     (summary) => console.log(summary),
     (error: Error) => {
       console.error(error.message);
