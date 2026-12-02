@@ -52,7 +52,7 @@ cp "$pilot_sources/moderation-schedule.ts" src/lib/community-operations-moderati
 cp "$pilot_sources/bootstrap.ts" src/lib/bootstrap.ts
 cp "$pilot_sources/prepare.ts" "$pilot_sources/journey.ts" "$pilot_sources/daily-report.ts" \
   "$pilot_sources/pilot-boards.ts" "$pilot_sources/pilot-http.ts" "$pilot_sources/question-follow-up.ts" \
-  "$pilot_sources/report-dismissal.ts" "$pilot_sources/finish-recovery.ts" \
+  "$pilot_sources/report-dismissal.ts" "$pilot_sources/report-check.ts" "$pilot_sources/finish-recovery.ts" \
   "$pilot_sources/queue-follow-up.ts" "$pilot_sources/shift-summary.ts" "$pilot_sources/saved-reports.ts" \
   "$pilot_sources/receipts.ts" scripts/community-operations/
 ```
@@ -219,14 +219,14 @@ pnpm exec tsx scripts/community-operations/shift-summary.ts "$pilot_receipts"
 The command reads local files and prints to standard output. It works with the
 web server and Worker stopped. **Needs follow-up** includes pending replies and
 dismissals, delayed or unconfirmed queues, and saved preview links with no
-subsequent receipt. **Verified outcomes** includes confirmed replies, dismissed
-reports and queues last observed clear within the report window.
+subsequent receipt. **Verified outcomes** includes confirmed replies, report resolutions and queues
+last observed clear within the report window.
 
 Counts at the top come from the most recent shift close, or from the original
 handoff on the first shift. Each question, report or delayed queue seen in a
 saved preview carries forward with the time it was last listed. If it drops out
 of later previews, it stays under **Needs follow-up** until a receipt verifies
-the reply, dismissal or queue clearance. A later listing of the same link
+the reply, report resolution or queue clearance. A later listing of the same link
 returns it to **Needs follow-up** with the earlier outcome available for review.
 
 A reply shows the saved report time, a dismissal shows its resolution time, and a queue shows
@@ -334,6 +334,25 @@ If the POST response was lost before a reply ID was saved, recovery requires
 exactly one public reply that matches the reservation. If the thread is
 empty or has several replies, inspect it alongside the pending receipt.
 Rerunning the command with the same receipt never submits another reply.
+
+## Recheck a report from an earlier shift
+
+Copy a report link from the original handoff or a saved shift close into
+`report_path`. Use the original private receipt directory.
+
+```sh
+pnpm exec tsx scripts/community-operations/journey.ts check-report "$pilot_receipts" "$report_path"
+```
+
+The command signs in as the pilot requester and looks up that report ID in the
+staff moderation queue, including resolved reports. An open report stays under
+**Needs follow-up**. A resolved report shows the recorded action and resolution
+time under **Verified outcomes**, including decisions made by another moderator.
+A missing row, denied request or failed lookup leaves the status unconfirmed.
+
+Each check saves a private observation with the report ID, deployment, check
+time and outcome. The next shift summary shows the latest observation once per
+report. Use the separate dismissal command to submit a moderation decision.
 
 ## Dismiss a report from the current report queue
 

@@ -8,6 +8,7 @@ import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { readPilotDailyReport } from "./community-operations/daily-report.js";
+import { checkPilotReport } from "./community-operations/report-check.js";
 import { checkPilotQueue } from "./community-operations/queue-follow-up.js";
 import { createPilotHttpClient } from "./community-operations/pilot-http.js";
 
@@ -605,4 +606,120 @@ void test("a third shift carries earlier listings until a later verified outcome
   assert.ok(recurrence?.includes(again) && recurrence.includes("recheck previous outcome"));
   assert.ok(!outcomes.includes(subject.href));
   assert.doesNotMatch(reappeared, /private title/);
+});
+
+void test("read-only checks distinguish open, unreadable and externally resolved carried reports", async (t) => {
+  const { dir, write, summary } = await fixture(t);
+  const href = `/admin/community/reports?reportId=${firstId}`;
+  const closeName = `shift-close-${Date.parse(asOf)}.json`;
+  const close = {
+    ...deployment,
+    schemaVersion: "np.community-shift-close.v1",
+    dailyReport: {
+      state: "available",
+      schemaVersion: "np.community-daily-ops.v1",
+      siteId: deployment.siteId,
+      asOf,
+      cards: [
+        { id: "questions", title: "", description: "", state: "unavailable", count: null },
+        { id: "jobs", title: "", description: "", state: "unavailable", count: null },
+        {
+          id: "reports",
+          title: "",
+          description: "",
+          state: "complete",
+          count: 1,
+          items: [{ href, label: "private label" }],
+        },
+      ],
+    },
+  };
+  await write("operations-handoff.json", handoff);
+  await write(closeName, close);
+  const open = {
+    id: firstId,
+    siteId: deployment.siteId,
+    createdAt: asOf,
+    reporterId: "private-reporter",
+    targetId: "private-target",
+    targetType: "comment",
+    reason: "private reason",
+    resolution: null,
+    resolvedAt: null,
+    resolvedByUserId: null,
+    resolvedByMemberId: null,
+  };
+  const args = { ...deployment, receipts: dir, reportId: firstId, handoff };
+  const readRow = () => Promise.resolve(open);
+  const selected = await checkPilotReport({ ...args, readRow });
+  assert.ok(!selected.verified && selected.detail.includes("awaiting moderation"));
+  const pending = (await summary()).stdout.split("Verified outcomes")[0];
+  assert.ok(pending.includes(href) && pending.includes("awaiting moderation"));
+
+  for (const readRow of [
+    () => Promise.reject(new Error("private server error")),
+    () => Promise.resolve({ ...open, siteId: "different-site" }),
+    () => Promise.resolve({ ...open, id: secondId }),
+  ]) {
+    const check = await checkPilotReport({ ...args, readRow });
+    assert.ok(!check.verified && check.detail.includes("unconfirmed"));
+  }
+  assert.ok(
+    (await summary()).stdout.split("Verified outcomes")[0].includes("report status unconfirmed"),
+  );
+
+  const resolved = {
+    ...open,
+    resolvedAt: later,
+    resolution: "hide-comment" as const,
+    resolvedByUserId: "other-staff",
+  };
+  const reservation = {
+    ...deployment,
+    reportId: firstId,
+    state: "pending",
+    action: "dismiss",
+    requestedByUserId: "original-staff",
+  };
+  await write(`report-dismissal-${firstId}.json`, reservation);
+  for (let pass = 0; pass < 2; pass++) {
+    await checkPilotReport({ ...args, readRow: () => Promise.resolve(resolved) });
+    const { stdout } = await summary();
+    const [pending, verified] = stdout.split("Verified outcomes");
+    assert.ok(
+      !pending.includes(href) &&
+        verified.includes(`resolved (hide-comment) · resolved at ${later}`),
+    );
+    assert.equal(stdout.split(href).length - 1, 1);
+  }
+
+  let reads = 0;
+  const counted = () => {
+    reads++;
+    return readRow();
+  };
+  await assert.rejects(
+    checkPilotReport({ ...args, reportId: secondId, readRow: counted }),
+    /Select a report/,
+  );
+  await write(`report-dismissal-${secondId}.json`, { ...reservation, reportId: secondId });
+  const reserved = await checkPilotReport({
+    ...args,
+    reportId: secondId,
+    readRow: () => Promise.resolve({ ...open, id: secondId }),
+  });
+  assert.ok(reserved.detail.includes("awaiting moderation"));
+  await write(closeName, { ...close, buildId: "foreign-build" });
+  await assert.rejects(
+    checkPilotReport({ ...args, readRow: counted }),
+    /invalid or mismatched receipt/,
+  );
+  assert.equal(reads, 0);
+  for (const name of (await readdir(dir)).filter((name) => name.startsWith("report-check-"))) {
+    assert.equal((await stat(join(dir, name))).mode & 0o777, 0o600);
+    assert.doesNotMatch(
+      await readFile(join(dir, name), "utf8"),
+      /private|other-staff|different-site|original-staff/,
+    );
+  }
 });

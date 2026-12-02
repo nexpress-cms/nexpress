@@ -1,11 +1,19 @@
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import { createPilotHttpClient } from "./pilot-http.js";
 import { type parsePilotDailyReport, readPilotDailyReport } from "./daily-report.js";
+import { reportCheckRow } from "./report-check.js";
+import { reportDismissalRow } from "./report-dismissal.js";
 import { queueDelayState } from "./queue-follow-up.js";
-import { assertSameDeployment, createReceipt, fromReceipt, receiptObject } from "./receipts.js";
+import {
+  assertSameDeployment,
+  createMatchingReceipt,
+  fromReceipt,
+  receiptObject,
+  receiptTimestamp as timestamp,
+  receiptId as id,
+} from "./receipts.js";
 import {
   handoffDailyReport,
   readShiftCloses,
@@ -29,23 +37,11 @@ function cardCount(card: Card) {
   return `${card.state === "partial" ? "at least " : ""}${card.count}`;
 }
 
-function timestamp(value: unknown) {
-  assert.ok(typeof value === "string" && Number.isFinite(Date.parse(value)));
-  return new Date(value).toISOString();
-}
-
-function id(value: unknown) {
-  assert.ok(
-    typeof value === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(value),
-  );
-  return value;
-}
-
 function actionRow(name: string, data: Receipt, handoff: Receipt): Row {
-  assertSameDeployment(data, handoff);
-  assert.ok(data.state === "pending" || data.state === "verified");
-  const verified = data.state === "verified";
   if (name.startsWith("question-follow-up")) {
+    assertSameDeployment(data, handoff);
+    assert.ok(data.state === "pending" || data.state === "verified");
+    const verified = data.state === "verified";
     const question = id(data.questionId);
     const href = `/boards/questions/${question}`;
     assert.ok(
@@ -69,21 +65,7 @@ function actionRow(name: string, data: Receipt, handoff: Receipt): Row {
       detail: `${detail} · report at ${observedAt}`,
     };
   }
-  const report = id(data.reportId);
-  assert.ok(name === `report-dismissal-${report}.json` && data.action === "dismiss");
-  const staff = verified ? data.resolvedByUserId : data.requestedByUserId;
-  assert.ok(typeof staff === "string" && staff);
-  const observedAt = verified ? timestamp(data.resolvedAt) : undefined;
-  const detail = observedAt
-    ? `dismissed · resolved at ${observedAt}`
-    : "dismissal pending verification · time unrecorded";
-  return {
-    card: "reports",
-    href: `/admin/community/reports?reportId=${report}`,
-    verified,
-    observedAt,
-    detail,
-  };
+  return reportDismissalRow(name, data, handoff);
 }
 
 async function latestQueue(dir: string, name: string, handoff: Receipt): Promise<Row> {
@@ -284,14 +266,13 @@ async function closeShift(dir: string, shift: ReturnType<typeof describeShift>) 
     buildId: shift.buildId,
     dailyReport: { ...report, asOf: timestamp(report.asOf) },
   };
-  try {
-    await createReceipt(join(dir, name), saved);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    const matches = await fromReceipt(dir, name, (existing) => isDeepStrictEqual(existing, saved));
-    assert.ok(matches, "A different shift close already exists at this report time.");
-    return `Shift already closed at ${timestamp(report.asOf)}.`;
-  }
+  const created = await createMatchingReceipt(
+    dir,
+    name,
+    saved,
+    "A different shift close already exists at this report time.",
+  );
+  if (!created) return `Shift already closed at ${timestamp(report.asOf)}.`;
   return `Saved shift close at ${timestamp(report.asOf)}.`;
 }
 
@@ -406,8 +387,15 @@ async function shiftSummary(dir: string, mode?: "--live" | "--close") {
   );
   const shift = describeShift(original, closing);
   const { rows, lines, coverageNotes, handoff } = shift;
+  const reportChecks = new Map<string, ReturnType<typeof reportCheckRow>>();
   for (const entry of entries) {
     const { name } = entry;
+    if (name.startsWith("report-check-") && name.endsWith(".json")) {
+      const check = await fromReceipt(dir, name, (data) => reportCheckRow(name, data, handoff));
+      const prior = reportChecks.get(check.href);
+      if (!prior || check.observedAt > prior.observedAt) reportChecks.set(check.href, check);
+      continue;
+    }
     let row: Row;
     if (/^(?:question-follow-up(?:-.+)?|report-dismissal-.+)\.json$/u.test(name)) {
       row = await fromReceipt(dir, name, (data) => actionRow(name, data, handoff));
@@ -424,6 +412,13 @@ async function shiftSummary(dir: string, mode?: "--live" | "--close") {
       continue;
     }
     rows.set(row.href, row);
+  }
+  for (const check of reportChecks.values()) {
+    const action = rows.get(check.href);
+    if (action?.observedAt && Date.parse(action.observedAt) > Date.parse(check.observedAt))
+      continue;
+    if (action && !check.verified) check.detail += ` · recorded: ${action.detail}`;
+    rows.set(check.href, check);
   }
   reconcileListings(shift);
   if (mode === "--live") return liveSummary(shift);
