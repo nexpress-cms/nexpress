@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
-import { lstat, readFile, readdir } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createPilotHttpClient } from "./pilot-http.js";
-import { parsePilotDailyReport, readPilotDailyReport } from "./daily-report.js";
+import { type parsePilotDailyReport, readPilotDailyReport } from "./daily-report.js";
 import { queueDelayState } from "./queue-follow-up.js";
-import { createReceipt, readReceipt, receiptObject } from "./receipts.js";
+import { assertSameDeployment, createReceipt, fromReceipt, receiptObject } from "./receipts.js";
+import {
+  handoffDailyReport,
+  readShiftCloses,
+  shiftCloseName,
+  shiftCloseSchema,
+} from "./saved-reports.js";
 
 type Receipt = Record<string, unknown>;
 type Report = ReturnType<typeof parsePilotDailyReport>;
@@ -35,28 +41,8 @@ function id(value: unknown) {
   return value;
 }
 
-async function fromReceipt<T>(dir: string, name: string, project: (data: Receipt) => T) {
-  try {
-    const path = join(dir, name);
-    assert.ok((await lstat(path)).isFile());
-    const data = await readReceipt(path);
-    assert.ok(data);
-    return project(data);
-  } catch {
-    throw new Error(`Check ${JSON.stringify(name)} for a missing, invalid or mismatched receipt.`);
-  }
-}
-
-function sameDeployment(data: Receipt, handoff: Receipt) {
-  assert.ok(
-    data.siteId === handoff.siteId &&
-      data.origin === handoff.origin &&
-      data.buildId === handoff.buildId,
-  );
-}
-
 function actionRow(name: string, data: Receipt, handoff: Receipt): Row {
-  sameDeployment(data, handoff);
+  assertSameDeployment(data, handoff);
   assert.ok(data.state === "pending" || data.state === "verified");
   const verified = data.state === "verified";
   if (name.startsWith("question-follow-up")) {
@@ -113,7 +99,7 @@ async function latestQueue(dir: string, name: string, handoff: Receipt): Promise
       join(name, file),
       ({ subject, checkedAt, state, after }) => {
         receiptObject(subject);
-        sameDeployment(subject, handoff);
+        assertSameDeployment(subject, handoff);
         assert.ok(subject.queue === queue && subject.href === href);
         receiptObject(after);
         const { count, coverage, asOf } = after;
@@ -186,13 +172,8 @@ function startShift(data: Receipt) {
   const { siteId, buildId, origin, dailyReport } = data;
   assert.ok(typeof siteId === "string" && siteId && typeof buildId === "string" && buildId);
   assert.ok(typeof origin === "string" && new URL(origin).origin === origin);
-  if (dailyReport !== undefined) receiptObject(dailyReport);
-  const report =
-    dailyReport?.state === "available"
-      ? parsePilotDailyReport(dailyReport, siteId, origin)
-      : undefined;
+  const report = handoffDailyReport(dailyReport, siteId, origin);
   if (report) rememberPreview(listings, report);
-  else assert.ok(!dailyReport || dailyReport.state === "unavailable");
   if (data.reportId !== undefined || data.reportResolvedAt !== undefined) {
     const observedAt = timestamp(data.reportResolvedAt);
     const href = `/admin/community/reports?reportId=${id(data.reportId)}`;
@@ -208,35 +189,6 @@ function startShift(data: Receipt) {
 }
 
 type Shift = ReturnType<typeof startShift>;
-const closeSchema = "np.community-shift-close.v1";
-
-function closeName(asOf: string) {
-  return `shift-close-${Date.parse(asOf)}.json`;
-}
-
-async function readCloses(dir: string, names: Set<string>, shift: Shift) {
-  let latest: Report | undefined;
-  for (const name of names) {
-    if (!name.startsWith("shift-close-") || !name.endsWith(".json")) continue;
-    const report = await fromReceipt(dir, name, (saved) => {
-      assert.equal(saved.schemaVersion, closeSchema);
-      sameDeployment(saved, shift.handoff);
-      receiptObject(saved.dailyReport);
-      assert.equal(saved.dailyReport.state, "available");
-      const report = parsePilotDailyReport(saved.dailyReport, shift.siteId, shift.origin);
-      assert.ok(
-        closeName(report.asOf) === name &&
-          report.cards.some((card) => card.state !== "unavailable"),
-      );
-      assert.ok(!shift.report || Date.parse(report.asOf) >= Date.parse(shift.report.asOf));
-      return report;
-    });
-    rememberPreview(shift.listings, report);
-    if (!latest || Date.parse(report.asOf) > Date.parse(latest.asOf)) latest = report;
-  }
-  return latest;
-}
-
 function reconcileListings({ rows, listings }: Shift) {
   for (const [href, { card, at }] of listings) {
     const action = rows.get(href);
@@ -324,9 +276,9 @@ async function closeShift(dir: string, shift: ReturnType<typeof describeShift>) 
       ),
     "The report predates recorded evidence. No shift close saved.",
   );
-  const name = closeName(report.asOf);
+  const name = shiftCloseName(report.asOf);
   const saved = {
-    schemaVersion: closeSchema,
+    schemaVersion: shiftCloseSchema,
     siteId: shift.siteId,
     origin: shift.origin,
     buildId: shift.buildId,
@@ -449,7 +401,9 @@ async function shiftSummary(dir: string, mode?: "--live" | "--close") {
   const original = await fromReceipt(dir, "operations-handoff.json", startShift);
   const entries = await readdir(dir, { withFileTypes: true });
   const names = new Set(entries.map(({ name }) => name));
-  const closing = await readCloses(dir, names, original);
+  const closing = await readShiftCloses(dir, names, original, original.report?.asOf, (report) =>
+    rememberPreview(original.listings, report),
+  );
   const shift = describeShift(original, closing);
   const { rows, lines, coverageNotes, handoff } = shift;
   for (const entry of entries) {

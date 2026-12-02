@@ -79,29 +79,24 @@ function queueReport(
   );
 }
 
-test("a legacy handoff queue is cleared only by a complete same-site observation", async (t) => {
+async function queueFixture(t: TestContext, dailyReport?: ReturnType<typeof queueReport>) {
   const receipts = await mkdtemp(join(tmpdir(), "np-queue-check-"));
   t.after(() => rm(receipts, { recursive: true, force: true }));
+  const deployment = { origin, siteId: report.siteId, buildId: "pilot" };
+  const handoff = {
+    ...deployment,
+    schemaVersion: "np.community-operations-pilot.v1",
+    scope: "isolated-community-pilot",
+    dailyReport,
+  };
+  return { ...deployment, receipts, handoff, href: queueHref, siteJobQueues };
+}
+
+test("a legacy handoff queue is cleared only by a complete same-site observation", async (t) => {
   const baseline = queueReport(report.asOf, "complete", 3, [
     { href: queueHref, label: "content.afterSave (3)" },
   ]);
-  const handoff = {
-    schemaVersion: "np.community-operations-pilot.v1",
-    scope: "isolated-community-pilot",
-    origin,
-    buildId: "pilot",
-    siteId: report.siteId,
-    dailyReport: baseline,
-  };
-  const args = {
-    receipts,
-    handoff,
-    origin,
-    siteId: report.siteId,
-    buildId: "pilot",
-    href: queueHref,
-    siteJobQueues,
-  };
+  const args = await queueFixture(t, baseline);
   const time = "2026-11-27T01:45:00.000Z";
   const check = (data: Awaited<ReturnType<typeof readPilotDailyReport>>) =>
     checkPilotQueue({ ...args, readReport: () => Promise.resolve(data) });
@@ -128,31 +123,14 @@ test("a legacy handoff queue is cleared only by a complete same-site observation
 });
 
 test("a queue first observed after handoff keeps its partial baseline across concurrent checks", async (t) => {
-  const receipts = await mkdtemp(join(tmpdir(), "np-queue-selection-"));
-  t.after(() => rm(receipts, { recursive: true, force: true }));
-  const handoff = {
-    schemaVersion: "np.community-operations-pilot.v1",
-    scope: "isolated-community-pilot",
-    origin,
-    buildId: "pilot",
-    siteId: report.siteId,
-  };
-  const args = {
-    receipts,
-    handoff,
-    origin,
-    buildId: "pilot",
-    siteId: report.siteId,
-    href: queueHref,
-    siteJobQueues,
-  };
+  const args = await queueFixture(t);
   const empty = () => Promise.resolve(queueReport(report.asOf, "complete", 0, []));
   await assert.rejects(checkPilotQueue({ ...args, readReport: empty }), /Select a delayed queue/);
   await assert.rejects(
     checkPilotQueue({ ...args, href: queueHref + "&siteId=other", readReport: empty }),
     /Select a queue link/,
   );
-  assert.deepEqual(await readdir(receipts), []);
+  assert.deepEqual(await readdir(args.receipts), []);
   const current = queueReport(report.asOf, "partial", 2, [
     { href: queueHref, label: "Delayed", count: 2 },
   ]);
@@ -169,6 +147,48 @@ test("a queue first observed after handoff keeps its partial baseline across con
   assert.equal(later.result.state, "cleared");
   assert.equal(later.result.change, null);
   assert.deepEqual(later.result.before, a.result.before);
+});
+
+void test("queue checks retain the latest saved delay through incomplete reads and later closes", async (t) => {
+  const delay = (asOf: string, count: number) =>
+    queueReport(asOf, "complete", count, [{ href: queueHref, label: "Delayed jobs", count }]);
+  const args = await queueFixture(t, delay(report.asOf, 1));
+  const saved = delay("2026-11-27T01:00:00.000Z", 3);
+  async function close(dailyReport: ReturnType<typeof queueReport>, buildId = args.buildId) {
+    const name = `shift-close-${Date.parse(dailyReport.asOf)}.json`;
+    await writeFile(
+      join(args.receipts, name),
+      JSON.stringify({
+        schemaVersion: "np.community-shift-close.v1",
+        siteId: args.siteId,
+        origin,
+        buildId,
+        dailyReport,
+      }),
+    );
+  }
+  let current: Awaited<ReturnType<typeof readPilotDailyReport>> = { state: "unavailable", path };
+  const check = () => checkPilotQueue({ ...args, readReport: () => Promise.resolve(current) });
+  await close(saved, "other-build");
+  await assert.rejects(check(), /invalid or mismatched receipt/);
+  assert.equal((await readdir(args.receipts)).length, 1);
+
+  await close(saved);
+  const missing = await check();
+  assert.deepEqual(missing.result.before, { asOf: saved.asOf, count: 3, coverage: "complete" });
+  assert.equal(missing.result.state, "unconfirmed");
+  assert.equal(missing.result.after.asOf, null);
+  assert.equal(missing.result.change, null);
+  const next = "2026-11-27T02:00:00.000Z";
+  await close(delay(next, 7));
+  current = queueReport(saved.asOf, "complete", 0, []);
+  await assert.rejects(check(), /predates/);
+  current = queueReport(next, "partial", 0, []);
+  const partial = await check();
+  assert.equal(partial.result.state, "unconfirmed");
+  assert.equal(partial.result.change, null);
+  assert.deepEqual(partial.result.before, missing.result.before);
+  assert.deepEqual(await readReceipt(missing.path), missing.result);
 });
 
 test("handoff preserves partial zero, unavailable counts and the staff-visible selection", async () => {

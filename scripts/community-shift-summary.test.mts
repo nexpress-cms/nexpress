@@ -7,6 +7,9 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { readPilotDailyReport } from "./community-operations/daily-report.js";
+import { checkPilotQueue } from "./community-operations/queue-follow-up.js";
+import { createPilotHttpClient } from "./community-operations/pilot-http.js";
 
 const script = fileURLToPath(new URL("./community-operations/shift-summary.ts", import.meta.url));
 const run = promisify(execFile);
@@ -497,7 +500,11 @@ void test("a third shift carries earlier listings until a later verified outcome
   const first = snapshot(later, [
     card("questions", [question]),
     card("reports", [report]),
-    card("jobs", [subject.href]),
+    {
+      ...card("jobs", [subject.href]),
+      count: 2,
+      items: [{ href: subject.href, label: "content.afterSave (2)" }],
+    },
   ]);
   const nextAt = "2026-12-01T10:00:00.000Z";
   const last = snapshot(nextAt, [
@@ -506,7 +513,16 @@ void test("a third shift carries earlier listings until a later verified outcome
   ]);
   let body = first;
   const { origin, requests } = await serveReport(t, dir, () => ({ status: 200, body }));
-  await write("operations-handoff.json", { ...handoff, origin, unansweredQuestionId: firstId });
+  const initial = {
+    ...handoff,
+    origin,
+    unansweredQuestionId: firstId,
+    dailyReport: {
+      state: "available",
+      ...snapshot(asOf, [card("questions", []), card("jobs", [])]),
+    },
+  };
+  await write("operations-handoff.json", initial);
   await summary(origin, "--close");
   body = last;
   await summary(origin, "--close");
@@ -550,13 +566,23 @@ void test("a third shift carries earlier listings until a later verified outcome
     resolvedAt: nextAt,
     resolvedByUserId: "staff",
   });
-  await mkdir(join(dir, queueDir));
-  await write(join(queueDir, "first.json"), {
-    subject: { ...subject, origin },
-    checkedAt: nextAt,
-    state: "cleared",
-    after: { asOf: nextAt, coverage: "complete", count: 0 },
+  body = snapshot("2026-12-01T10:30:00.000Z", [card("questions", [other]), card("jobs", [])]);
+  const client = createPilotHttpClient(origin, "test-fixture");
+  const session = await client.login("requester", false);
+  const { result } = await checkPilotQueue({
+    receipts: dir,
+    siteId: deployment.siteId,
+    origin,
+    buildId: deployment.buildId,
+    href: subject.href,
+    siteJobQueues: [queue],
+    handoff: initial,
+    readReport: () =>
+      readPilotDailyReport(deployment.siteId, origin, (path) => client.request(path, session)),
   });
+  assert.deepEqual(result.before, { asOf: later, count: 2, coverage: "complete" });
+  assert.equal(result.state, "cleared");
+  assert.equal(result.change, -2);
   for (const result of [await summary(), await summary(origin)]) {
     const [pending, outcomes] = result.stdout.split("Verified outcomes");
     for (const [href, outcome] of subjects) {

@@ -53,7 +53,8 @@ cp "$pilot_sources/bootstrap.ts" src/lib/bootstrap.ts
 cp "$pilot_sources/prepare.ts" "$pilot_sources/journey.ts" "$pilot_sources/daily-report.ts" \
   "$pilot_sources/pilot-boards.ts" "$pilot_sources/pilot-http.ts" "$pilot_sources/question-follow-up.ts" \
   "$pilot_sources/report-dismissal.ts" "$pilot_sources/finish-recovery.ts" \
-  "$pilot_sources/queue-follow-up.ts" "$pilot_sources/shift-summary.ts" "$pilot_sources/receipts.ts" scripts/community-operations/
+  "$pilot_sources/queue-follow-up.ts" "$pilot_sources/shift-summary.ts" "$pilot_sources/saved-reports.ts" \
+  "$pilot_sources/receipts.ts" scripts/community-operations/
 ```
 
 Export the pilot activation and synthetic requester ID. Keep the same
@@ -359,7 +360,7 @@ is still open or another staff member resolved it, inspect the row in Admin.
 
 ## Recheck a delayed queue
 
-Copy a queue's `items[].href` from the **Delayed jobs** card in the handoff or
+Copy the Jobs link from the shift summary or the **Delayed jobs** card in the
 current daily report. Use the original private receipt directory. For example,
 when the card lists `content.afterSave`, run
 
@@ -368,12 +369,15 @@ pnpm exec tsx scripts/community-operations/journey.ts check-queue "$pilot_receip
 ```
 
 Each invocation reads the current site's daily report with the pilot staff
-session. The first positive count in the handoff, or the live count on first
-selection, supplies the baseline. The first check writes `first.json` under
+session. On the first check, the most recent positive count for that queue
+in the original handoff or any shift close from the same deployment supplies
+the baseline. If the queue first appears in the live report, its positive
+count supplies the baseline. The first check writes `first.json` under
 `queue-follow-up-<queue>/`. Rerun with the same link to save another dated
 observation against that baseline. Each observation records the report times,
 coverage, queue counts and local check time. An exact numeric change requires
-two complete observations at different times.
+two complete observations at different times. If the live report predates the
+latest saved report, the command exits before saving a check.
 
 A positive count means jobs are still delayed. A complete zero means the
 delay has cleared within the report's rolling 24-hour scope for retained site
