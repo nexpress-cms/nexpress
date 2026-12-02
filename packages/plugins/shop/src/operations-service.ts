@@ -1,0 +1,263 @@
+import {
+  npIsShopCheckSettings,
+  npIsShopCheckState,
+  npShopOperationsRecipe,
+  type NpShopCheckSettings,
+  type NpShopCheckState,
+} from "@nexpress/core/agent-contract";
+import { NpConflictError, NpValidationError } from "@nexpress/core";
+import { getDb, npPluginStorage } from "@nexpress/core/db";
+import { requireSiteId, withCurrentSite } from "@nexpress/core/sites";
+import type { NpPluginContext } from "@nexpress/plugin-sdk";
+import { and, eq, sql } from "drizzle-orm";
+
+import { composeShopCheckReport } from "./operations-report.js";
+import { readShopCheckSources } from "./operations-sources.js";
+import { NP_SHOP_PLUGIN_ID } from "./order-draft-service.js";
+import type { NpShopRuntime } from "./runtime.js";
+
+const stateKey = "operations-check:v1";
+const refreshMessage =
+  "Shop operations settings or results changed. Refresh the recipe and try again.";
+const invalidMessage = "Invalid Shop operations check settings or revision.";
+
+function defaultState(siteId: string): NpShopCheckState {
+  return {
+    siteId,
+    revision: 0,
+    settings: {
+      enabled: false,
+      intervalMinutes: 60,
+      returnReviewHours: 24,
+      returnReceiptHours: 168,
+    },
+    report: null,
+  };
+}
+
+function stateRow(siteId: string) {
+  return and(
+    eq(npPluginStorage.pluginId, NP_SHOP_PLUGIN_ID),
+    eq(npPluginStorage.siteId, siteId),
+    eq(npPluginStorage.key, stateKey),
+  );
+}
+
+function storedState(
+  siteId: string,
+  row: { value: unknown; expiresAt: Date | null } | undefined,
+): NpShopCheckState {
+  if (!row) return defaultState(siteId);
+  if (
+    row.expiresAt !== null ||
+    !npIsShopCheckState(row.value) ||
+    row.value.siteId !== siteId ||
+    row.value.revision < 1
+  ) {
+    throw new Error("Cannot read the saved Shop operations check.");
+  }
+  return row.value;
+}
+
+async function loadState(siteId: string): Promise<NpShopCheckState> {
+  const [row] = await getDb()
+    .select({ value: npPluginStorage.value, expiresAt: npPluginStorage.expiresAt })
+    .from(npPluginStorage)
+    .where(stateRow(siteId));
+  return storedState(siteId, row);
+}
+
+export async function readShopCheckState(): Promise<NpShopCheckState> {
+  return loadState(await requireSiteId());
+}
+
+function hasKeys(value: unknown, keys: string[]): value is Record<string, unknown> {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.keys(value).length === keys.length &&
+    keys.every((key) => Object.hasOwn(value, key))
+  );
+}
+
+function counter(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value >= 0 &&
+    value < Number.MAX_SAFE_INTEGER
+  );
+}
+
+function sameSettings(left: NpShopCheckSettings, right: NpShopCheckSettings): boolean {
+  return (
+    left.enabled === right.enabled &&
+    left.intervalMinutes === right.intervalMinutes &&
+    left.returnReviewHours === right.returnReviewHours &&
+    left.returnReceiptHours === right.returnReceiptHours
+  );
+}
+
+export async function configureShopCheck(input: unknown): Promise<NpShopCheckState> {
+  if (
+    !hasKeys(input, ["siteId", "revision", "settings"]) ||
+    !counter(input.revision) ||
+    !npIsShopCheckSettings(input.settings)
+  ) {
+    throw new NpValidationError(invalidMessage, []);
+  }
+  const { settings, revision } = input;
+  const siteId = await requireSiteId();
+  if (input.siteId !== siteId) throw new NpConflictError(refreshMessage);
+  const db = getDb();
+  return db.transaction(async (tx) => {
+    if (revision === 0) {
+      const state: NpShopCheckState = { siteId, revision: 1, settings, report: null };
+      const created = await tx
+        .insert(npPluginStorage)
+        .values({ pluginId: NP_SHOP_PLUGIN_ID, siteId, key: stateKey, value: state })
+        .onConflictDoNothing()
+        .returning({ key: npPluginStorage.key });
+      if (created.length) return state;
+    }
+    const [row] = await tx
+      .select({ value: npPluginStorage.value, expiresAt: npPluginStorage.expiresAt })
+      .from(npPluginStorage)
+      .where(stateRow(siteId))
+      .for("update");
+    const current = storedState(siteId, row);
+    // A retried save that lost its response can safely recover the winning settings.
+    if (
+      sameSettings(settings, current.settings) &&
+      (revision === current.revision || revision + 1 === current.revision)
+    ) {
+      return current;
+    }
+    if (revision !== current.revision) throw new NpConflictError(refreshMessage);
+    const state: NpShopCheckState = { ...current, settings, revision: revision + 1 };
+    await tx
+      .update(npPluginStorage)
+      .set({ value: state, updatedAt: new Date() })
+      .where(stateRow(siteId));
+    return state;
+  });
+}
+
+async function check(
+  runtime: NpShopRuntime,
+  ctx: Pick<NpPluginContext, "content">,
+  expected: { siteId: string; revision: number; sequence: number } | null,
+): Promise<NpShopCheckState> {
+  const siteId = await requireSiteId();
+  if (expected && expected.siteId !== siteId) throw new NpConflictError(refreshMessage);
+  const current = await loadState(siteId);
+  const now = new Date();
+  const sequence = current.report?.sequence ?? 0;
+  if (expected) {
+    if (!current.settings.enabled || expected.revision !== current.revision)
+      throw new NpConflictError(refreshMessage);
+    if (expected.sequence + 1 === sequence) return current;
+    if (expected.sequence !== sequence) throw new NpConflictError(refreshMessage);
+  } else if (
+    !current.settings.enabled ||
+    (current.report &&
+      now.getTime() <
+        Date.parse(current.report.checkedAt) + current.settings.intervalMinutes * 60_000)
+  ) {
+    return current;
+  }
+  if (current.report && now.getTime() < Date.parse(current.report.checkedAt)) {
+    throw new Error("The Shop check clock predates the last observation.");
+  }
+  // Reads can use the whole pool; no transaction or row lock survives source I/O.
+  const sources = await withCurrentSite(siteId, () =>
+    readShopCheckSources(runtime, ctx, current.settings, current.report, now),
+  );
+  const next: NpShopCheckState = {
+    ...current,
+    report: composeShopCheckReport(current.report, sources, now),
+  };
+  if (!npIsShopCheckState(next)) throw new Error("Invalid Shop operations check result.");
+  const saved = await getDb()
+    .update(npPluginStorage)
+    .set({ value: next, updatedAt: now })
+    .where(
+      and(
+        stateRow(siteId),
+        sql`${npPluginStorage.value}->>'revision' = ${String(current.revision)}`,
+        sql`coalesce(${npPluginStorage.value} #>> '{report,sequence}', '0') = ${String(sequence)}`,
+      ),
+    )
+    .returning({ key: npPluginStorage.key });
+  if (saved.length) return next;
+
+  const winner = await loadState(siteId);
+  if (
+    expected &&
+    (winner.revision !== current.revision || winner.report?.sequence !== sequence + 1)
+  ) {
+    throw new NpConflictError(refreshMessage);
+  }
+  return winner;
+}
+
+export async function runShopCheck(
+  runtime: NpShopRuntime,
+  ctx: Pick<NpPluginContext, "content">,
+  input: unknown,
+): Promise<NpShopCheckState> {
+  if (
+    !hasKeys(input, ["siteId", "revision", "sequence"]) ||
+    typeof input.siteId !== "string" ||
+    !counter(input.revision) ||
+    !counter(input.sequence)
+  ) {
+    throw new NpValidationError(invalidMessage, []);
+  }
+  return check(runtime, ctx, {
+    siteId: input.siteId,
+    revision: input.revision,
+    sequence: input.sequence,
+  });
+}
+
+export async function runScheduledShopCheck(
+  runtime: NpShopRuntime,
+  ctx: Pick<NpPluginContext, "content">,
+): Promise<void> {
+  try {
+    await check(runtime, ctx, null);
+  } catch {
+    // Job logs are visible to operators. Driver errors can contain SQL parameters.
+    throw new Error("Scheduled Shop operations check unavailable.");
+  }
+}
+
+function staffAction(run: (input: unknown, ctx: NpPluginContext) => Promise<NpShopCheckState>) {
+  return {
+    kind: "action" as const,
+    async handler(input: unknown, ctx: NpPluginContext) {
+      if (ctx.actionInvocation?.kind !== "staff")
+        return { ok: false, error: "Shop operations checks require a direct staff action." };
+      try {
+        return { ok: true, data: await run(input, ctx) };
+      } catch (error) {
+        if (error instanceof NpConflictError) return { ok: false, error: refreshMessage };
+        if (error instanceof NpValidationError) return { ok: false, error: invalidMessage };
+        return {
+          ok: false,
+          error: "Shop operations check unavailable. Refresh the recipe and try again.",
+        };
+      }
+    },
+  };
+}
+
+export function createShopCheckActions(runtime: NpShopRuntime) {
+  return {
+    [npShopOperationsRecipe.read]: staffAction(readShopCheckState),
+    [npShopOperationsRecipe.configure]: staffAction(configureShopCheck),
+    [npShopOperationsRecipe.run]: staffAction((input, ctx) => runShopCheck(runtime, ctx, input)),
+  };
+}

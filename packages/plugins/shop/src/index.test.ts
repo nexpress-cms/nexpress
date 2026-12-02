@@ -91,6 +91,9 @@ describe("shop factory", () => {
         kind: action.kind,
       })),
     ).toEqual([
+      { id: "readOperationsCheck", kind: "action" },
+      { id: "configureOperationsCheck", kind: "action" },
+      { id: "runOperationsCheck", kind: "action" },
       { id: "countShippingPolicies", kind: "metric" },
       { id: "shippingPolicyHealth", kind: "status" },
       { id: "countPromotions", kind: "metric" },
@@ -276,6 +279,7 @@ describe("shop factory", () => {
       "POST /exchanges/destination",
     ]);
     expect(shopPlugin.scheduled?.map((task) => task.id)).toEqual([
+      "shop-operations-check",
       "process-order-notifications",
       "reconcile-restock-alerts",
       "reconcile-price-alerts",

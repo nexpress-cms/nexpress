@@ -62,7 +62,13 @@ function Empty({ children }: { children: React.ReactNode }) {
   );
 }
 
-export function AgentStudioView({ section }: { section: AgentStudioSection }) {
+export function AgentStudioView({
+  section,
+  shopOperationsAvailable = false,
+}: {
+  section: AgentStudioSection;
+  shopOperationsAvailable?: boolean;
+}) {
   const [overview, setOverview] = React.useState<NpAgentStudioOverviewV1 | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [failure, setFailure] = React.useState<unknown>();
@@ -165,6 +171,21 @@ export function AgentStudioView({ section }: { section: AgentStudioSection }) {
               : "Reload current state"}
           </Button>
         </div>
+      ) : null}
+      {shopOperationsAvailable && section === "overview" ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>
+              <Link href="/admin/agents/shop-operations" prefetch={false} className="underline">
+                Shop operations check
+              </Link>
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="text-sm">
+            Review stock, overdue returns, and order notification failures. Set the schedule and
+            follow up on the last check.
+          </CardContent>
+        </Card>
       ) : null}
       {overview ? (
         <>

@@ -617,7 +617,7 @@ function TableCard({ pluginId, table }: { pluginId: string; table: TableDef }) {
     : "closed";
 
   return (
-    <Card className="min-w-0">
+    <Card id={table.id} className="min-w-0 scroll-mt-4">
       <CardHeader className="grid gap-2 space-y-0 sm:flex sm:flex-row sm:items-center sm:justify-between">
         <CardTitle className="min-w-0 break-words">{table.label}</CardTitle>
         {state.kind === "ready" ? <Badge variant="secondary">{state.total}</Badge> : null}

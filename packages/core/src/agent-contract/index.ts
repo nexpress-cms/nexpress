@@ -64,6 +64,7 @@ export * from "./runtime-ops-contract.js";
 export * from "./runtime-trigger-contract.js";
 export * from "./runtime-job-state-contract.js";
 export * from "./runtime-studio-contract.js";
+export * from "./shop-operations.js";
 
 export * from "./source-release-contract.js";
 

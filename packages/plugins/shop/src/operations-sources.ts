@@ -1,0 +1,463 @@
+import {
+  npShopOperationsRecipe,
+  type NpShopCheckReport,
+  type NpShopCheckSettings,
+  type NpShopCheckSource,
+} from "@nexpress/core/agent-contract";
+import { getCollectionRegistration } from "@nexpress/core/collections";
+import { getDb, npPluginStorage } from "@nexpress/core/db";
+import { requireSiteId } from "@nexpress/core/sites";
+import type { NpContentItem, NpPluginContext } from "@nexpress/plugin-sdk";
+import { and, asc, eq, getTableColumns, gt, inArray, like, or, sql, type SQL } from "drizzle-orm";
+import type { PgTable } from "drizzle-orm/pg-core";
+
+import type { ShopCheckFact, ShopCheckSources } from "./operations-report.js";
+import { NP_SHOP_PLUGIN_ID } from "./order-draft-service.js";
+import {
+  npShopOrderNotificationKinds,
+  type NpShopOrderNotificationStorage,
+} from "./order-notification-contract.js";
+import { requireShopOrderNotificationAtKey } from "./order-notification-service.js";
+import { requireStoredReturnAtKey } from "./order-service.js";
+import type { NpShopStoredReturn } from "./return-contract.js";
+import {
+  normalizeShopVariants,
+  npShopCatalogLimits,
+  npShopSkuPattern,
+  type NpShopRuntime,
+} from "./runtime.js";
+
+const limit = npShopOperationsRecipe.maxItemsPerSource;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+type Source = ShopCheckSources[NpShopCheckSource];
+
+function carryKeys(report: NpShopCheckReport | null, source: NpShopCheckSource): Set<string> {
+  return new Set(
+    report?.items
+      .filter(
+        (item) => item.source === source && item.status !== "resolved" && item.status !== "retired",
+      )
+      .map((item) => item.key),
+  );
+}
+
+// A carried subject that is absent, expired, or invalid stays unconfirmed in the composer.
+function collectFacts<T>(
+  rows: T[],
+  carried: Set<string>,
+  partial: boolean,
+  project: (row: T) => ShopCheckFact[],
+): Source {
+  const facts = new Map<string, ShopCheckFact>();
+  for (const row of rows) {
+    try {
+      for (const fact of project(row)) {
+        if (fact.outcome === "open" || carried.has(fact.key)) facts.set(fact.key, fact);
+      }
+    } catch {
+      partial = true;
+    }
+  }
+  if ([...carried].some((key) => !facts.has(key))) partial = true;
+  return { coverage: partial ? "partial" : "complete", facts: [...facts.values()] };
+}
+
+/** Discover the most constrained products, including options hidden by a healthy product total. */
+async function inventoryCandidates(collection: string, siteId: string) {
+  const registration = getCollectionRegistration(collection);
+  const products = registration.table as PgTable;
+  const variants = registration.childTables?.variants as PgTable | undefined;
+  if (!variants) throw new Error("Shop variant inventory is unavailable.");
+  const product = getTableColumns(products);
+  const variant = getTableColumns(variants);
+  const minimum = sql`coalesce((select min(${variant.stockQuantity}) from ${variants}
+    where ${variant.parentId} = ${product.id} and ${variant.enabled} = true), ${product.stockQuantity})`;
+  return getDb()
+    .select({ id: sql<string>`${product.id}` })
+    .from(products)
+    .where(
+      and(
+        eq(product.siteId, siteId),
+        eq(product.status, "published"),
+        eq(product.visibility, "public"),
+        eq(product.trackInventory, true),
+        sql`${minimum} <= ${product.lowStockThreshold}`,
+      ),
+    )
+    .orderBy(asc(minimum), asc(product.id))
+    .limit(limit + 1);
+}
+
+export function inventoryFacts(
+  doc: NpContentItem,
+  collection: string,
+  carried: Set<string>,
+): ShopCheckFact[] {
+  if (!uuid.test(doc.id)) throw new Error("Invalid product identity.");
+  const base = `product:${doc.id}`;
+  const href = `/admin/collections/${encodeURIComponent(collection)}/${doc.id}`;
+  const productLabel =
+    typeof doc.sku === "string" && npShopSkuPattern.test(doc.sku) ? doc.sku : doc.id;
+  const retired = (key: string, evidence: string): ShopCheckFact => ({
+    key,
+    label: key === base ? productLabel : `${productLabel} / ${key.slice(base.length + 1)}`,
+    href,
+    outcome: "retired",
+    priority: "watch",
+    evidence,
+    nextAction: "No stock follow-up while this item is inactive.",
+  });
+  if (doc.status !== "published" || doc.visibility !== "public" || doc.trackInventory !== true) {
+    let reason: string;
+    if (
+      typeof doc.status === "string" &&
+      ["draft", "scheduled", "archived", "pending"].includes(doc.status)
+    ) {
+      reason = `Product is ${doc.status} and no longer published for sale.`;
+    } else if (doc.status === "published" && doc.visibility === "private") {
+      reason = "Product is private and no longer in the public catalog.";
+    } else if (
+      doc.status === "published" &&
+      doc.visibility === "public" &&
+      doc.trackInventory === false
+    ) {
+      reason = "Stock tracking is disabled.";
+    } else {
+      throw new Error("Unknown product state.");
+    }
+    return [...carried]
+      .filter(
+        (key) =>
+          key === base ||
+          (key.startsWith(`${base}:`) && npShopSkuPattern.test(key.slice(base.length + 1))),
+      )
+      .map((key) => retired(key, reason));
+  }
+  const threshold = doc.lowStockThreshold;
+  if (
+    typeof threshold !== "number" ||
+    !Number.isSafeInteger(threshold) ||
+    threshold < 0 ||
+    threshold > npShopCatalogLimits.maximumStockQuantity
+  )
+    throw new Error("Invalid stock threshold.");
+  const observe = (key: string, label: string, stock: unknown): ShopCheckFact => {
+    if (
+      typeof stock !== "number" ||
+      !Number.isSafeInteger(stock) ||
+      stock < 0 ||
+      stock > npShopCatalogLimits.maximumStockQuantity
+    )
+      throw new Error("Invalid stock quantity.");
+    return {
+      key,
+      label,
+      href,
+      outcome: stock <= threshold ? "open" : "resolved",
+      priority: stock === 0 ? "urgent" : stock <= threshold ? "attention" : "watch",
+      evidence: `${stock} units on hand. Product low-stock threshold is ${threshold}.`,
+      nextAction:
+        stock === 0
+          ? "Check replenishment for the sold-out item."
+          : stock <= threshold
+            ? "Review replenishment before stock runs out."
+            : "Stock is above the threshold.",
+    };
+  };
+  const variants = normalizeShopVariants(doc.variants);
+  const facts = variants.map((variant) => {
+    const key = `${base}:${variant.sku}`;
+    return variant.enabled
+      ? observe(key, `${productLabel} / ${variant.sku}`, variant.stockQuantity)
+      : retired(key, "This option was disabled.");
+  });
+  if (!variants.some((variant) => variant.enabled))
+    facts.push(observe(base, productLabel, doc.stockQuantity));
+  else if (carried.has(base))
+    facts.push(retired(base, "Inventory is now tracked on enabled options."));
+  return facts;
+}
+
+async function readInventory(
+  siteId: string,
+  collection: string,
+  ctx: Pick<NpPluginContext, "content">,
+  carried: Set<string>,
+): Promise<Source> {
+  const candidates = await inventoryCandidates(collection, siteId);
+  const ids = new Set(candidates.slice(0, limit).map((row) => row.id));
+  for (const key of carried) {
+    const [prefix, productId] = key.split(":");
+    if (prefix === "product" && productId && uuid.test(productId)) ids.add(productId);
+  }
+  const rows = ids.size
+    ? (
+        await ctx.content.find(collection, {
+          where: { id: [...ids], siteId },
+          limit: ids.size,
+        })
+      ).docs
+    : [];
+  const byId = new Map(
+    rows.filter((row) => row.siteId === siteId && ids.has(row.id)).map((row) => [row.id, row]),
+  );
+  const readable = [...ids].flatMap((id) => {
+    const row = byId.get(id);
+    return row ? [row] : [];
+  });
+  return collectFacts(
+    readable,
+    carried,
+    candidates.length > limit || byId.size !== ids.size,
+    (row) => inventoryFacts(row, collection, carried),
+  );
+}
+
+interface StoredRow {
+  key: string;
+  value: unknown;
+  expiresAt: Date | null;
+}
+
+function exactStorageKeys(source: "returns" | "notifications", carried: Set<string>) {
+  const keys = new Set<string>();
+  for (const key of carried) {
+    const [prefix, orderId, third] = key.split(":");
+    if (!orderId || !uuid.test(orderId)) continue;
+    if (source === "returns" && prefix === "return") keys.add(`return:${orderId}`);
+    if (
+      source === "notifications" &&
+      prefix === "notification" &&
+      npShopOrderNotificationKinds.some((kind) => kind === third)
+    )
+      keys.add(`order-notification:${orderId}:${third}`);
+  }
+  return [...keys];
+}
+
+async function collectStored(
+  siteId: string,
+  now: Date,
+  carried: Set<string>,
+  source: "returns" | "notifications",
+  discovery: SQL,
+  ordering: SQL[],
+  project: (row: StoredRow) => ShopCheckFact[],
+): Promise<Source> {
+  const keys = exactStorageKeys(source, carried);
+  const exact = inArray(npPluginStorage.key, keys);
+  const bound = limit + keys.length;
+  // Read carried identities and the next highest-priority candidates in one database snapshot.
+  // Prior identities sort first even after they leave the active discovery filter.
+  const rows = await getDb()
+    .select({
+      key: npPluginStorage.key,
+      value: npPluginStorage.value,
+      expiresAt: npPluginStorage.expiresAt,
+    })
+    .from(npPluginStorage)
+    .where(
+      and(
+        eq(npPluginStorage.pluginId, NP_SHOP_PLUGIN_ID),
+        eq(npPluginStorage.siteId, siteId),
+        gt(npPluginStorage.expiresAt, now),
+        or(exact, discovery),
+      ),
+    )
+    .orderBy(sql`case when ${exact} then 0 else 1 end`, ...ordering, asc(npPluginStorage.key))
+    .limit(bound + 1);
+  return collectFacts(rows.slice(0, bound), carried, rows.length > bound, project);
+}
+
+export function returnFacts(
+  request: Pick<
+    NpShopStoredReturn,
+    "id" | "orderId" | "status" | "requestedAt" | "decidedAt" | "receivedAt" | "updatedAt"
+  >,
+  settings: NpShopCheckSettings,
+  now: Date,
+): ShopCheckFact[] {
+  if (Date.parse(request.updatedAt) > now.getTime())
+    throw new Error("Return observation predates the latest change.");
+  const facts: ShopCheckFact[] = [];
+  const href = "/admin/plugins/shop#shop-returns";
+  for (const stage of ["review", "receipt"] as const) {
+    const key = `return:${request.orderId}:${request.id}:${stage}`;
+    const label = `Return ${request.id} · ${stage === "review" ? "staff review" : "warehouse receipt"}`;
+    const start = stage === "review" ? request.requestedAt : request.decidedAt;
+    if (!start || (stage === "receipt" && !["approved", "received"].includes(request.status)))
+      continue;
+    const open =
+      stage === "review" ? request.status === "requested" : request.status === "approved";
+    if (open) {
+      const elapsed = now.getTime() - Date.parse(start);
+      if (elapsed < 0) throw new Error("Return observation predates its stage.");
+      const hours = Math.floor(elapsed / 3_600_000);
+      const deadline =
+        stage === "review" ? settings.returnReviewHours : settings.returnReceiptHours;
+      facts.push({
+        key,
+        label,
+        href,
+        outcome: "open",
+        priority: hours >= deadline ? "urgent" : "watch",
+        evidence: `Waiting since ${start} (${hours}h). Store target is ${deadline}h.`,
+        nextAction:
+          stage === "review"
+            ? "Review the return request."
+            : "Check warehouse receipt for the approved return.",
+      });
+    } else {
+      const decision =
+        stage === "receipt"
+          ? "Warehouse receipt recorded"
+          : request.status === "received"
+            ? "Approved"
+            : request.status;
+      facts.push({
+        key,
+        label,
+        href,
+        outcome: request.status === "cancelled" ? "retired" : "resolved",
+        priority: "watch",
+        evidence: `${decision} at ${stage === "receipt" ? request.receivedAt : request.decidedAt}.`,
+        nextAction:
+          stage === "review" && request.status === "approved"
+            ? "Track warehouse receipt separately."
+            : "No further follow-up for this stage.",
+      });
+    }
+  }
+  return facts;
+}
+
+async function readReturns(
+  siteId: string,
+  now: Date,
+  settings: NpShopCheckSettings,
+  carried: Set<string>,
+): Promise<Source> {
+  const value = npPluginStorage.value;
+  const reviewBefore = new Date(
+    now.getTime() - settings.returnReviewHours * 3_600_000,
+  ).toISOString();
+  const receiptBefore = new Date(
+    now.getTime() - settings.returnReceiptHours * 3_600_000,
+  ).toISOString();
+  return collectStored(
+    siteId,
+    now,
+    carried,
+    "returns",
+    sql`${like(npPluginStorage.key, "return:%")} and ${value}->>'status' in ('requested','approved')`,
+    [
+      sql`case when (${value}->>'status' = 'requested' and ${value}->>'requestedAt' <= ${reviewBefore})
+          or (${value}->>'status' = 'approved' and ${value}->>'decidedAt' <= ${receiptBefore}) then 0 else 1 end`,
+      sql`coalesce(${value}->>'decidedAt', ${value}->>'requestedAt')`,
+    ],
+    (row) =>
+      returnFacts(requireStoredReturnAtKey(row.value, row.expiresAt, row.key), settings, now),
+  );
+}
+
+export function notificationFacts(
+  event: Pick<
+    NpShopOrderNotificationStorage,
+    "orderId" | "kind" | "id" | "inboxStatus" | "emailStatus" | "attempts" | "nextAttemptAt"
+  >,
+): ShopCheckFact[] {
+  return (["inbox", "email"] as const).map((channel) => {
+    const key = `notification:${event.orderId}:${event.kind}:${event.id}:${channel}`;
+    const state = channel === "inbox" ? event.inboxStatus : event.emailStatus;
+    const common = {
+      key,
+      label: `${event.kind} · ${channel} · ${event.orderId}`,
+      href: "/admin/plugins/shop#shop-order-notifications",
+    };
+    if (state === "attention")
+      return {
+        ...common,
+        outcome: "open",
+        priority: "urgent",
+        evidence: `Staff attention required after ${event.attempts} failed delivery attempts for this event.`,
+        nextAction: "Inspect the channel and check prior delivery before a staff retry.",
+      };
+    if (state === "sent")
+      return {
+        ...common,
+        outcome: "resolved",
+        priority: "watch",
+        evidence: "Shop recorded a send for this channel.",
+        nextAction: "No further dispatch follow-up.",
+      };
+    if (state === "suppressed" || state === "not-applicable")
+      return {
+        ...common,
+        outcome: "retired",
+        priority: "watch",
+        evidence: `Channel dispatch was ${state === "suppressed" ? "suppressed" : "not applicable"}.`,
+        nextAction: "No send is expected for this channel.",
+      };
+    return {
+      ...common,
+      outcome: "open",
+      priority: "attention",
+      evidence: `Channel pending. The event has ${event.attempts} recorded failed attempts.${event.nextAttemptAt ? ` Retry scheduled for ${event.nextAttemptAt}.` : ""}`,
+      nextAction: "Recheck after the delivery worker processes the event.",
+    };
+  });
+}
+
+async function readNotifications(siteId: string, now: Date, carried: Set<string>): Promise<Source> {
+  const value = npPluginStorage.value;
+  return collectStored(
+    siteId,
+    now,
+    carried,
+    "notifications",
+    sql`${like(npPluginStorage.key, "order-notification:%")} and
+      (${value}->>'status' = 'attention' or (${value}->>'status' in ('pending','claimed') and ${value}->>'lastErrorCode' is not null))`,
+    [
+      sql`case when ${value}->>'status' = 'attention' then 0 else 1 end`,
+      asc(npPluginStorage.updatedAt),
+    ],
+    (row) => {
+      const event = requireShopOrderNotificationAtKey(row);
+      if (
+        [event.occurredAt, event.claimedAt, event.completedAt].some(
+          (time) => time && Date.parse(time) > now.getTime(),
+        )
+      )
+        throw new Error("Notification observation predates its latest change.");
+      return notificationFacts(event).filter(
+        (fact) => carried.has(fact.key) || event.status === "attention" || event.attempts > 0,
+      );
+    },
+  );
+}
+
+async function readSource(read: () => Promise<Source>): Promise<Source> {
+  try {
+    return await read();
+  } catch {
+    return { coverage: "unavailable", facts: [] };
+  }
+}
+
+export async function readShopCheckSources(
+  runtime: NpShopRuntime,
+  ctx: Pick<NpPluginContext, "content">,
+  settings: NpShopCheckSettings,
+  previous: NpShopCheckReport | null,
+  now: Date,
+): Promise<ShopCheckSources> {
+  const siteId = await requireSiteId();
+  const [inventory, returns, notifications] = await Promise.all([
+    readSource(() =>
+      readInventory(siteId, runtime.collections.products, ctx, carryKeys(previous, "inventory")),
+    ),
+    readSource(() => readReturns(siteId, now, settings, carryKeys(previous, "returns"))),
+    readSource(() => readNotifications(siteId, now, carryKeys(previous, "notifications"))),
+  ]);
+  return { inventory, returns, notifications };
+}

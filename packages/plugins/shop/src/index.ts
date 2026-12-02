@@ -5,8 +5,10 @@ import {
   type NpPluginContext,
   type NpPluginPageRouteRegistration,
 } from "@nexpress/plugin-sdk";
+import { npShopOperationsRecipe } from "@nexpress/core/agent-contract";
 import { registerNotificationKind } from "@nexpress/core/community";
 
+import { createShopCheckActions, runScheduledShopCheck } from "./operations-service.js";
 import { createShopCartApiHandler } from "./cart-api.js";
 import { createShopCartReAddApiHandler } from "./cart-readd-api.js";
 import { npCleanupExpiredShopCarts, npCountShopCarts } from "./cart-service.js";
@@ -2013,6 +2015,14 @@ export function createShop(options: NpShopOptions = {}) {
       },
     },
     admin: {
+      studioRecipes: [
+        {
+          id: npShopOperationsRecipe.id,
+          readActionId: npShopOperationsRecipe.read,
+          configureActionId: npShopOperationsRecipe.configure,
+          runActionId: npShopOperationsRecipe.run,
+        },
+      ],
       dashboardWidgets: [
         {
           id: "shop-products-total",
@@ -4335,6 +4345,7 @@ export function createShop(options: NpShopOptions = {}) {
       ],
     },
     actions: {
+      ...createShopCheckActions(runtime),
       countShippingPolicies: {
         kind: "metric",
         handler: async () => {
@@ -8197,6 +8208,13 @@ export function createShop(options: NpShopOptions = {}) {
         : []),
     ],
     scheduled: [
+      {
+        id: npShopOperationsRecipe.schedule,
+        cron: "*/15 * * * *",
+        description:
+          "Run the read-only Shop operations recipe when this store has enabled it and its check is due.",
+        handler: (ctx) => runScheduledShopCheck(runtime, ctx),
+      },
       {
         id: "process-order-notifications",
         cron: "* * * * *",

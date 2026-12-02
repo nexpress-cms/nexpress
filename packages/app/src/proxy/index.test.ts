@@ -422,6 +422,36 @@ describe("shared application proxy rate limiting", () => {
     );
     expect(attachment.headers.get("x-middleware-request-x-np-admin-site")).toBeNull();
   });
+  it("uses the selected store for Shop Studio and its staff tables while public routes stay host-scoped", async () => {
+    vi.stubEnv("NP_RATE_LIMIT_ADAPTER", "memory");
+    const { proxyModule } = await loadModules();
+    const { npShopOperationsRecipe } = await import("@nexpress/core/agent-contract");
+    const { read, configure, run } = npShopOperationsRecipe;
+    const selectedSite = async (path: string, method = "POST") => {
+      const response = await proxyModule.proxy(
+        new NextRequest("http://localhost" + path, {
+          method,
+          headers: { cookie: "np-admin-site=shop-b; np-csrf=fixture", "x-csrf-token": "fixture" },
+        }),
+      );
+      expect(response.status).toBe(200);
+      return response.headers.get("x-middleware-request-x-np-admin-site");
+    };
+    for (const action of [
+      read,
+      configure,
+      run,
+      "recentReturns",
+      "recentOrderNotifications",
+      "retryOrderNotifications",
+    ])
+      expect(await selectedSite("/api/plugins/shop/actions/" + action)).toBe("shop-b");
+    expect(await selectedSite("/api/plugins/shop/actions/" + read + "/")).toBe("shop-b");
+    expect(await selectedSite("/api/plugins/shop/actions/" + read, "GET")).toBeNull();
+    expect(await selectedSite("/api/plugins/shop/actions/extra/segment")).toBeNull();
+    expect(await selectedSite("/api/plugins/forum/actions/recentReports")).toBeNull();
+    expect(await selectedSite("/api/plugins/shop/cart", "GET")).toBeNull();
+  });
 });
 
 describe("native Agent preview launch CSRF", () => {

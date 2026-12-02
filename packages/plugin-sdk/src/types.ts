@@ -5,6 +5,7 @@ import type {
   NpPatternDefinition,
 } from "@nexpress/blocks";
 import type {
+  PluginAdminExtension,
   NpAuthAfterLoginHookData,
   NpAuthAfterRegisterHookData,
   NpAuthBeforeLogoutHookData,
@@ -405,6 +406,7 @@ export interface NpAdminDashboardWidgetExtension extends NpAdminWidgetExtension 
 }
 
 export interface NpAdminExtension {
+  studioRecipes?: PluginAdminExtension["studioRecipes"];
   settings?: NpAdminSettingsExtension;
   widgets?: NpAdminWidgetExtension[];
   actions?: NpAdminActionExtension[];

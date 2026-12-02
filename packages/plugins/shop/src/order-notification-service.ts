@@ -104,6 +104,8 @@ function requireEventRow(row: StoredRow): NpShopOrderNotificationStorage {
   return value;
 }
 
+export { requireEventRow as requireShopOrderNotificationAtKey };
+
 function requirePrivateRow(row: StoredRow) {
   const value = npRequireShopOrderNotificationPrivate(row.value);
   if (

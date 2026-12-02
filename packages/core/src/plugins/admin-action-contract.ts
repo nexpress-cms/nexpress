@@ -125,6 +125,19 @@ export function npCollectPluginAdminActionReferences(
   addWidgetReferences(references, admin.widgets, "admin.widgets");
   addButtonReferences(references, admin.actions, "admin.actions");
 
+  for (const [index, recipe] of readEntries(admin.studioRecipes).entries()) {
+    if (!isRecord(recipe)) continue;
+    for (const field of ["readActionId", "configureActionId", "runActionId"] as const) {
+      const actionId = recipe[field];
+      if (typeof actionId !== "string" || !actionId.length) continue;
+      references.push({
+        actionId,
+        expectedKind: "action",
+        location: `admin.studioRecipes.${readId(recipe.id, index.toString())}.${field}`,
+      });
+    }
+  }
+
   for (const [index, entry] of readEntries(admin.tables).entries()) {
     if (!isRecord(entry)) continue;
     if (typeof entry.rowsActionId !== "string" || entry.rowsActionId.length === 0) continue;
@@ -134,7 +147,12 @@ export function npCollectPluginAdminActionReferences(
       location: `admin.tables.${readId(entry.id, index.toString())}`,
     });
     for (const [actionIndex, action] of readEntries(entry.rowActions).entries()) {
-      if (!isRecord(action) || typeof action.actionId !== "string" || action.actionId.length === 0)
+      if (
+        !isRecord(action) ||
+        action.type === "download" ||
+        typeof action.actionId !== "string" ||
+        action.actionId.length === 0
+      )
         continue;
       references.push({
         actionId: action.actionId,

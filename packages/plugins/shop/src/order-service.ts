@@ -950,7 +950,7 @@ function requireStoredRefundAtKey(
   return refund;
 }
 
-function requireStoredReturnAtKey(
+export function requireStoredReturnAtKey(
   value: unknown,
   expiresAt: Date | null,
   key: string,

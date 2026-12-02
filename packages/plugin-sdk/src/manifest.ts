@@ -289,7 +289,27 @@ export const npAdminDashboardWidgetSchema = npAdminWidgetSchema.extend({
   priority: z.number().int().optional(),
 });
 
+const studioRecipeId = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u);
+
 export const npAdminExtensionSchema = z.object({
+  studioRecipes: z
+    .array(
+      z.object({
+        id: studioRecipeId,
+        readActionId: studioRecipeId,
+        configureActionId: studioRecipeId,
+        runActionId: studioRecipeId,
+      }),
+    )
+    .refine(
+      (recipes) => new Set(recipes.map(({ id }) => id)).size === recipes.length,
+      "Studio recipe ids must be unique.",
+    )
+    .optional(),
   settings: npAdminSettingsSchema.optional(),
   widgets: z.array(npAdminWidgetSchema).optional(),
   actions: z.array(npAdminActionSchema).optional(),

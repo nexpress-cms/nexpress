@@ -477,7 +477,7 @@ async function runProxy(
   // sets this cookie when an admin (typically a super-admin)
   // chooses which tenant to operate on. The bootstrap's resolver reads
   // `x-np-admin-site` BEFORE x-np-host, so the cookie wins inside the admin
-  // area and the staff-only media library API it calls. Public attachment
+  // area and the staff-only media library and Shop Studio actions it calls. Public attachment
   // downloads remain host-scoped. Validation that the user is
   // ALLOWED to operate on this site happens at the resolver
   // layer in core, not here — the middleware just forwards.
@@ -488,9 +488,16 @@ async function runProxy(
     pathname.startsWith("/api/media/folders/") ||
     pathname === "/api/media/folders" ||
     /^\/api\/media\/[0-9a-f-]+$/u.test(pathname);
+  // Shop's action dispatcher authenticates staff with admin.manage, including the
+  // tables opened from Studio. Catalog, cart and member API routes stay host-scoped.
+  const isShopStaffAction =
+    request.method === "POST" && /^\/api\/plugins\/shop\/actions\/[^/]+\/?$/u.test(pathname);
   if (
     adminSite &&
-    (pathname.startsWith("/admin") || pathname.startsWith("/api/admin") || isAdminMediaPath)
+    (pathname.startsWith("/admin") ||
+      pathname.startsWith("/api/admin") ||
+      isAdminMediaPath ||
+      isShopStaffAction)
   ) {
     requestHeaders.set("x-np-admin-site", adminSite);
   }

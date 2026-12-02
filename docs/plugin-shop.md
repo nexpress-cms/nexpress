@@ -55,6 +55,29 @@ pnpm db:generate
 pnpm db:migrate
 ```
 
+## Agent Studio store checks
+
+With Shop enabled, a store administrator can open **Agent Studio → Shop operations check**,
+enable checks, save a frequency and set separate targets for return review and warehouse
+receipt. **Check now** collects the first report immediately. For scheduled checks, run the
+project's existing jobs worker. It checks whether the store is due every 15 minutes. The
+available intervals are 15 minutes, one hour, four hours and one day. A fresh store starts
+with checks disabled. The recipe reads Shop records directly and needs no model connection.
+
+| Signal              | Staff sees                                                                                                                                              | Follow-up                                                                                                                                                                           |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Inventory           | Stock on hand and the configured threshold for a public, tracked product or an enabled option. Zero stock is urgent.                                    | The same product or SKU is checked again. A restock still below the threshold stays open. An explicit withdrawal from sale or tracking closes that watch as no longer applicable.   |
+| Returns             | A request waiting for review or an approved return waiting for warehouse receipt, with elapsed time and the store's target. An overdue stage is urgent. | Approval closes review and opens receipt tracking. Receipt, rejection and cancellation use the recorded return decision. Physical receipt and payment refunds have separate owners. |
+| Order notifications | Order event, channel, recorded attempts, retry status and whether staff need to intervene.                                                              | A retry remains open until the channel records a send or an explicit suppression. The recipe only recommends checking the delivery.                                                 |
+
+Each report carries up to 40 open items per signal into the next check. New items use the
+remaining places in priority order. A **Partial** source can have additional items.
+If a record disappears, expires or cannot be read, **Needs confirmation** preserves its
+last observation and timestamp. **Closed since the last check** shows verified outcomes
+for one handoff. The report contains operational identifiers and bounded evidence.
+Reading a report or checking again never sends a message, changes stock, decides a return
+or issues a refund.
+
 ## Product contract
 
 Prices are safe integers in the currency's minor unit:

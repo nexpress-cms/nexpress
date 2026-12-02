@@ -47,6 +47,7 @@ export type { LinkedIdentity } from "./auth/linked-identities-panel.js";
 
 export { JobsView } from "./jobs/jobs-view.js";
 export { AgentEvaluationWorkbenchView } from "./agents/agent-evaluation-workbench-view.js";
+export { AgentShopOperationsView } from "./agents/agent-shop-operations.js";
 export { AgentStudioView } from "./agents/agent-studio-view.js";
 export { AgentConnectionCreateView } from "./agents/agent-connection-create-view.js";
 export { AgentConnectionDetailView } from "./agents/agent-connection-detail-view.js";
