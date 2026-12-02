@@ -467,10 +467,116 @@ void test("a shift close becomes the next comparison, and a failed or conflictin
   assert.deepEqual(requests, []);
   assert.equal(await readFile(join(dir, "operations-handoff.json"), "utf8"), original);
 
-  const foreign: unknown = JSON.parse(savedBytes[1]);
+  const foreign: unknown = JSON.parse(savedBytes[0]);
   assert.ok(foreign && typeof foreign === "object");
-  await write(saved[1], { ...foreign, buildId: "foreign-build" });
+  await write(firstClose, { ...foreign, buildId: "foreign-build" });
   await assert.rejects(summary(origin), /invalid or mismatched receipt/);
   await assert.rejects(close(), /invalid or mismatched receipt/);
   assert.deepEqual(requests, []);
+});
+
+void test("a third shift carries earlier listings until a later verified outcome, and rechecks a recurring delay", async (t) => {
+  const { dir, write, summary } = await fixture(t);
+  const question = `/boards/questions/${firstId}`;
+  const report = `/admin/community/reports?reportId=${firstId}`;
+  const other = `/boards/questions/${secondId}`;
+  const card = (id: string, hrefs: string[]) => ({
+    id,
+    title: id,
+    description: "",
+    state: "complete",
+    count: hrefs.length,
+    items: hrefs.map((href) => ({ href, label: "private title" })),
+  });
+  const snapshot = (at: string, cards: ReturnType<typeof card>[]) => ({
+    schemaVersion: "np.community-daily-ops.v1",
+    siteId: deployment.siteId,
+    asOf: at,
+    cards,
+  });
+  const first = snapshot(later, [
+    card("questions", [question]),
+    card("reports", [report]),
+    card("jobs", [subject.href]),
+  ]);
+  const nextAt = "2026-12-01T10:00:00.000Z";
+  const last = snapshot(nextAt, [
+    { ...card("questions", [other]), count: 5 },
+    { ...card("jobs", []), state: "partial" },
+  ]);
+  let body = first;
+  const { origin, requests } = await serveReport(t, dir, () => ({ status: 200, body }));
+  await write("operations-handoff.json", { ...handoff, origin, unansweredQuestionId: firstId });
+  await summary(origin, "--close");
+  body = last;
+  await summary(origin, "--close");
+  const subjects = new Map([
+    [question, "reply verified"],
+    [report, "dismissed"],
+    [subject.href, "cleared"],
+  ]);
+  // The third operator opens the two saved closes before checking the current report.
+  requests.length = 0;
+  const offline = (await summary()).stdout;
+  assert.deepEqual(requests, []);
+  const [open] = offline.split("Verified outcomes");
+  for (const href of subjects.keys()) {
+    assert.ok(open.includes(`"${href}" — no follow-up recorded · last listed at ${later}`));
+  }
+  assert.ok(open.includes("questions: 5 (complete)") && open.includes("lists 1 of 5"));
+  const live = (await summary(origin)).stdout;
+  assert.ok(live.includes(`"${other}" — still listed`));
+  const needs = live.split("Needs confirmation")[1];
+  for (const href of subjects.keys()) {
+    assert.ok(needs.split("\n").some((line) => line.includes(href) && line.includes(later)));
+  }
+
+  await write("question-follow-up.json", {
+    ...deployment,
+    origin,
+    state: "verified",
+    questionId: firstId,
+    href: question,
+    memberId: "member",
+    replyId: "reply",
+    after: { asOf: nextAt },
+  });
+  await write(`report-dismissal-${firstId}.json`, {
+    ...deployment,
+    origin,
+    state: "verified",
+    reportId: firstId,
+    action: "dismiss",
+    resolvedAt: nextAt,
+    resolvedByUserId: "staff",
+  });
+  await mkdir(join(dir, queueDir));
+  await write(join(queueDir, "first.json"), {
+    subject: { ...subject, origin },
+    checkedAt: nextAt,
+    state: "cleared",
+    after: { asOf: nextAt, coverage: "complete", count: 0 },
+  });
+  for (const result of [await summary(), await summary(origin)]) {
+    const [pending, outcomes] = result.stdout.split("Verified outcomes");
+    for (const [href, outcome] of subjects) {
+      assert.ok(!pending.includes(href));
+      assert.ok(outcomes.split("\n").some((line) => line.includes(href) && line.includes(outcome)));
+      assert.equal(result.stdout.split(href).length - 1, 1);
+    }
+  }
+
+  const again = "2026-12-01T11:00:00.000Z";
+  body = snapshot(again, [card("questions", [other]), card("jobs", [subject.href])]);
+  const reappeared = (await summary(origin)).stdout;
+  assert.ok(
+    reappeared.includes(`"${subject.href}" — new to the preview · recheck previous outcome`),
+  );
+  assert.equal(reappeared.split(subject.href).length - 1, 1);
+  await summary(origin, "--close");
+  const [recheck, outcomes] = (await summary()).stdout.split("Verified outcomes");
+  const recurrence = recheck.split("\n").find((line) => line.includes(subject.href));
+  assert.ok(recurrence?.includes(again) && recurrence.includes("recheck previous outcome"));
+  assert.ok(!outcomes.includes(subject.href));
+  assert.doesNotMatch(reappeared, /private title/);
 });
