@@ -3,6 +3,8 @@ import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { createPilotHttpClient } from "./pilot-http.js";
 import { type parsePilotDailyReport, readPilotDailyReport } from "./daily-report.js";
+import { questionCheckRow } from "./question-check.js";
+import { questionFollowUpRow } from "./question-follow-up.js";
 import { reportCheckRow } from "./report-check.js";
 import { reportDismissalRow } from "./report-dismissal.js";
 import { queueDelayState } from "./queue-follow-up.js";
@@ -35,37 +37,6 @@ type Row = {
 function cardCount(card: Card) {
   if (card.count === null) return "unknown";
   return `${card.state === "partial" ? "at least " : ""}${card.count}`;
-}
-
-function actionRow(name: string, data: Receipt, handoff: Receipt): Row {
-  if (name.startsWith("question-follow-up")) {
-    assertSameDeployment(data, handoff);
-    assert.ok(data.state === "pending" || data.state === "verified");
-    const verified = data.state === "verified";
-    const question = id(data.questionId);
-    const href = `/boards/questions/${question}`;
-    assert.ok(
-      data.href === href &&
-        name ===
-          (question === handoff.unansweredQuestionId
-            ? "question-follow-up.json"
-            : `question-follow-up-${question}.json`),
-    );
-    assert.ok(typeof data.memberId === "string" && data.memberId);
-    const observation = verified ? data.after : data.before;
-    receiptObject(observation);
-    if (verified) assert.ok(typeof data.replyId === "string" && data.replyId);
-    const detail = verified ? "reply verified" : "reply pending verification";
-    const observedAt = timestamp(observation.asOf);
-    return {
-      card: "questions",
-      href,
-      verified,
-      observedAt,
-      detail: `${detail} · report at ${observedAt}`,
-    };
-  }
-  return reportDismissalRow(name, data, handoff);
 }
 
 async function latestQueue(dir: string, name: string, handoff: Receipt): Promise<Row> {
@@ -387,18 +358,22 @@ async function shiftSummary(dir: string, mode?: "--live" | "--close") {
   );
   const shift = describeShift(original, closing);
   const { rows, lines, coverageNotes, handoff } = shift;
-  const reportChecks = new Map<string, ReturnType<typeof reportCheckRow>>();
+  const checks = new Map<string, ReturnType<typeof reportCheckRow | typeof questionCheckRow>>();
   for (const entry of entries) {
     const { name } = entry;
-    if (name.startsWith("report-check-") && name.endsWith(".json")) {
-      const check = await fromReceipt(dir, name, (data) => reportCheckRow(name, data, handoff));
-      const prior = reportChecks.get(check.href);
-      if (!prior || check.observedAt > prior.observedAt) reportChecks.set(check.href, check);
+    if (/^(?:question|report)-check-.*\.json$/u.test(name)) {
+      const project = name.startsWith("question-check-") ? questionCheckRow : reportCheckRow;
+      const check = await fromReceipt(dir, name, (data) => project(name, data, handoff));
+      const prior = checks.get(check.href);
+      if (!prior || check.observedAt > prior.observedAt) checks.set(check.href, check);
       continue;
     }
     let row: Row;
     if (/^(?:question-follow-up(?:-.+)?|report-dismissal-.+)\.json$/u.test(name)) {
-      row = await fromReceipt(dir, name, (data) => actionRow(name, data, handoff));
+      const project = name.startsWith("question-follow-up")
+        ? questionFollowUpRow
+        : reportDismissalRow;
+      row = await fromReceipt(dir, name, (data) => project(name, data, handoff));
     } else if (name.startsWith("queue-follow-up-")) {
       assert.ok(entry.isDirectory(), `Expected a queue directory: ${JSON.stringify(name)}`);
       row = await latestQueue(dir, name, handoff);
@@ -413,11 +388,12 @@ async function shiftSummary(dir: string, mode?: "--live" | "--close") {
     }
     rows.set(row.href, row);
   }
-  for (const check of reportChecks.values()) {
+  for (const check of checks.values()) {
     const action = rows.get(check.href);
     if (action?.observedAt && Date.parse(action.observedAt) > Date.parse(check.observedAt))
       continue;
-    if (action && !check.verified) check.detail += ` · recorded: ${action.detail}`;
+    if (action && (!check.verified || check.card === "questions"))
+      check.detail += ` · recorded: ${action.detail}`;
     rows.set(check.href, check);
   }
   reconcileListings(shift);

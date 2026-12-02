@@ -8,6 +8,7 @@ import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { readPilotDailyReport } from "./community-operations/daily-report.js";
+import { checkPilotQuestion } from "./community-operations/question-check.js";
 import { checkPilotReport } from "./community-operations/report-check.js";
 import { checkPilotQueue } from "./community-operations/queue-follow-up.js";
 import { createPilotHttpClient } from "./community-operations/pilot-http.js";
@@ -722,4 +723,148 @@ void test("read-only checks distinguish open, unreadable and externally resolved
       /private|other-staff|different-site|original-staff/,
     );
   }
+});
+
+void test("a carried question follows public replies and official answers independently of a pilot submission", async (t) => {
+  const { dir, write, summary } = await fixture(t);
+  const href = `/boards/questions/${firstId}`;
+  const close = {
+    ...deployment,
+    schemaVersion: "np.community-shift-close.v1",
+    dailyReport: {
+      siteId: deployment.siteId,
+      state: "available",
+      schemaVersion: "np.community-daily-ops.v1",
+      asOf,
+      cards: [
+        {
+          id: "questions",
+          title: "",
+          description: "",
+          state: "partial",
+          count: 4,
+          items: [{ href, label: "private title" }],
+        },
+        { id: "jobs", title: "", description: "", state: "unavailable", count: null },
+      ],
+    },
+  };
+  await write("operations-handoff.json", handoff);
+  const closeName = `shift-close-${Date.parse(asOf)}.json`;
+  await write(closeName, close);
+  const document = {
+    siteId: deployment.siteId,
+    status: "published",
+    audience: "public",
+    visibility: "public",
+  };
+  const post = {
+    ...document,
+    id: firstId,
+    board: secondId,
+    answeredAt: null,
+    moderationHidden: false,
+  };
+  const board = { ...document, id: secondId, slug: "questions" };
+  const reply = {
+    id: "reply",
+    siteId: deployment.siteId,
+    targetId: firstId,
+    targetType: "forum-posts",
+    parentId: null,
+    status: "visible" as const,
+    createdAt: asOf,
+    hiddenReason: null,
+    hiddenByUserId: null,
+    hiddenByMemberId: null,
+    editedAt: null,
+    memberId: "other-member",
+    bodyMd: "private reply",
+    bodyHtml: "private reply",
+    reactions: { counts: {}, mine: [] },
+    author: null,
+  };
+  const empty = {
+    comments: [],
+    offset: 0,
+    limit: 1,
+    totalDocs: 0,
+    hasNextPage: false,
+    hasPrevPage: false,
+  };
+  let reads = 0;
+  const args = {
+    ...deployment,
+    receipts: dir,
+    handoff,
+    questionId: firstId,
+    readDocument: (collection: "forum-posts" | "forum-boards", id: string) => {
+      reads++;
+      const doc = collection === "forum-posts" ? post : board;
+      assert.equal(id, doc.id);
+      return Promise.resolve(doc);
+    },
+    readComments: () => Promise.resolve(empty),
+  };
+  await assert.rejects(checkPilotQuestion({ ...args, questionId: secondId }), /Select a question/);
+  assert.equal(reads, 0);
+  assert.match((await checkPilotQuestion(args)).detail, /awaiting a reply/);
+  assert.ok((await summary()).stdout.split("Verified outcomes")[0].includes(href));
+
+  // Another member can answer even when our own reply submission is still pending.
+  await write(`question-follow-up-${firstId}.json`, {
+    ...deployment,
+    questionId: firstId,
+    href,
+    state: "pending",
+    memberId: "pilot-member",
+    before: { asOf },
+  });
+  await rm(join(dir, closeName)); // The saved reply reservation also identifies this question.
+  const readComments = () => Promise.resolve({ ...empty, totalDocs: 1, comments: [reply] });
+  for (let i = 0; i < 2; i++) {
+    await checkPilotQuestion({ ...args, readComments });
+    const { stdout } = await summary();
+    assert.equal(stdout.split(href).length - 1, 1);
+    assert.ok(stdout.split("Verified outcomes")[1].includes(`public reply at ${asOf}`));
+    assert.match(stdout, /reply pending verification/);
+  }
+  const official = await checkPilotQuestion({
+    ...args,
+    readDocument: async (collection, id) => ({
+      ...(await args.readDocument(collection, id)),
+      answeredAt: later,
+    }),
+    readComments: () => {
+      throw new Error("Official answers do not require a comment read");
+    },
+  });
+  assert.ok(official.verified && official.detail.includes(`official answer at ${later}`));
+  assert.match((await summary()).stdout, /official answer at/);
+
+  const wrongComment = { ...reply, targetId: secondId };
+  for (const changed of [
+    { readComments: () => Promise.reject(new Error("private server error")) },
+    { readComments: () => Promise.resolve({ ...empty, totalDocs: 1, comments: [wrongComment] }) },
+    { readDocument: () => Promise.resolve({ ...post, siteId: "foreign" }) },
+    { readDocument: () => Promise.resolve({ ...post, moderationHidden: true }) },
+    {
+      readDocument: (collection: string) =>
+        Promise.resolve(collection === "forum-posts" ? post : { ...board, slug: "general" }),
+    },
+  ]) {
+    assert.match((await checkPilotQuestion({ ...args, ...changed })).detail, /unconfirmed/);
+  }
+  const { stdout } = await summary();
+  assert.equal(stdout.split(href).length - 1, 1);
+  assert.ok(stdout.split("Verified outcomes")[0].includes("question status unconfirmed"));
+  for (const name of (await readdir(dir)).filter((name) => name.startsWith("question-check-"))) {
+    const path = join(dir, name);
+    assert.equal((await stat(path)).mode & 0o777, 0o600);
+    assert.doesNotMatch(await readFile(path, "utf8"), /private|member|server error/);
+  }
+  await write(closeName, { ...close, buildId: "foreign" });
+  const previousReads = reads;
+  await assert.rejects(checkPilotQuestion(args), /mismatched receipt/);
+  assert.equal(reads, previousReads);
 });
