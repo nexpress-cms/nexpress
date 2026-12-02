@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readdir } from "node:fs/promises";
 import { parsePilotDailyReport } from "./daily-report.js";
 import { assertSameDeployment, fromReceipt, receiptObject } from "./receipts.js";
 
@@ -44,4 +45,27 @@ export async function readShiftCloses(
     if (!latest || Date.parse(report.asOf) > Date.parse(latest.asOf)) latest = report;
   }
   return latest;
+}
+
+export async function findSavedListing(
+  dir: string,
+  deployment: { siteId: string; origin: string; buildId: string },
+  handoff: Record<string, unknown>,
+  category: "questions" | "reports",
+  href: string,
+) {
+  assertSameDeployment(handoff, deployment);
+  assert.equal(handoff.schemaVersion, "np.community-operations-pilot.v1");
+  assert.equal(handoff.scope, "isolated-community-pilot");
+  const original = handoffDailyReport(handoff.dailyReport, deployment.siteId, deployment.origin);
+  let listed = false;
+  function visit(report: Report) {
+    const card = report.cards.find(({ id }) => id === category);
+    if (card && card.state !== "unavailable" && card.items?.some((item) => item.href === href))
+      listed = true;
+  }
+  if (original) visit(original);
+  const names = await readdir(dir);
+  await readShiftCloses(dir, names, deployment, original?.asOf, visit);
+  return { listed, names };
 }

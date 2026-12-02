@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 
 export type Session = { cookie: string; csrf: string };
 
-export function createPilotHttpClient(origin: string, password: string) {
+export function createPilotHttpClient(origin: string, password: string | undefined) {
   const { port } = new URL(origin);
   assert.ok(
     port && origin === `http://127.0.0.1:${port}`,
@@ -26,6 +26,7 @@ export function createPilotHttpClient(origin: string, password: string) {
   }
 
   async function login(user: string, member: boolean): Promise<Session> {
+    assert.ok(password, "Pilot login requires the configured fixture password.");
     const response = await request(member ? "/api/members/login" : "/api/auth/login", anonymous, {
       email: `${user}@example.test`,
       password,

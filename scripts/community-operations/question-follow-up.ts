@@ -3,13 +3,53 @@ import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { NpCommentListWire } from "@nexpress/core/community-contract";
 import { parsePilotDailyReport, type readPilotDailyReport } from "./daily-report.js";
-import { readReceipt, receiptObject, replaceReceipt } from "./receipts.js";
+import {
+  assertSameDeployment,
+  readReceipt,
+  receiptId,
+  receiptObject,
+  receiptTimestamp,
+  replaceReceipt,
+} from "./receipts.js";
 
 const member = "member-one";
 const sampleReply =
   "테스트 전용 데이터베이스를 준비하고 프로젝트의 DATABASE_URL이 그곳을 가리키는지 확인한 뒤 pnpm db:migrate를 실행하세요.";
 
 type Report = Awaited<ReturnType<typeof readPilotDailyReport>>;
+
+export function questionFollowUpName(questionId: string, recordedQuestionId: unknown) {
+  return questionId === recordedQuestionId
+    ? "question-follow-up.json"
+    : `question-follow-up-${encodeURIComponent(questionId)}.json`;
+}
+
+export function questionFollowUpRow(
+  name: string,
+  data: Record<string, unknown>,
+  handoff: Record<string, unknown>,
+) {
+  assertSameDeployment(data, handoff);
+  assert.ok(data.state === "pending" || data.state === "verified");
+  const verified = data.state === "verified";
+  const question = receiptId(data.questionId);
+  const href = `/boards/questions/${question}`;
+  assert.equal(data.href, href);
+  assert.equal(name, questionFollowUpName(question, handoff.unansweredQuestionId));
+  assert.ok(typeof data.memberId === "string" && data.memberId);
+  const observation = verified ? data.after : data.before;
+  receiptObject(observation);
+  if (verified) assert.ok(typeof data.replyId === "string" && data.replyId);
+  const detail = verified ? "reply verified" : "reply pending verification";
+  const observedAt = receiptTimestamp(observation.asOf);
+  return {
+    card: "questions" as const,
+    href,
+    verified,
+    observedAt,
+    detail: `${detail} · report at ${observedAt}`,
+  };
+}
 
 function questions(report: Report) {
   assert.ok(report.state === "available", "The daily report is unavailable.");
@@ -135,9 +175,7 @@ export async function followUpPilotQuestion(input: {
 
   // Keep the original file for the primary question, including old reservations.
   const primary = questionId === input.recordedQuestionId;
-  const name = primary
-    ? "question-follow-up.json"
-    : `question-follow-up-${encodeURIComponent(questionId)}.json`;
+  const name = questionFollowUpName(questionId, input.recordedQuestionId);
   const resultPath = join(input.receipts, name);
   const identity = { siteId, origin, buildId, questionId, href };
   const readPage = (offset: number) => input.publicComments(questionId, offset);

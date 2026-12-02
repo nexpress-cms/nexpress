@@ -48,6 +48,7 @@ import {
 } from "../../src/lib/community-operations-moderation-schedule.js";
 import { createReceipt, readReceipt as readOptionalReceipt } from "./receipts.js";
 import { finishPlanKey, readFinishRecovery, reviewFinishPlan } from "./finish-recovery.js";
+import { checkPilotQuestion } from "./question-check.js";
 import { checkPilotReport } from "./report-check.js";
 import { dismissPilotReport } from "./report-dismissal.js";
 import { checkPilotQueue } from "./queue-follow-up.js";
@@ -56,11 +57,12 @@ import { createPilotHttpClient, type Session } from "./pilot-http.js";
 import { readPilotDailyReport } from "./daily-report.js";
 
 const [phase, directory, ...args] = process.argv.slice(2);
+const recheck = phase === "check-question" || phase === "check-report" || phase === "check-queue";
 const password = process.env.NP_COMMUNITY_PILOT_PASSWORD;
 const configuredOrigin = process.env.SITE_URL;
 if (
   !directory ||
-  !password ||
+  (phase !== "check-question" && !password) ||
   !configuredOrigin ||
   !communityPilot ||
   !(
@@ -68,12 +70,11 @@ if (
       (args.length === 0 || (args.length === 1 && args[0] === "--two-questions"))) ||
     (phase === "finish" && args.length === 0) ||
     (phase === "answer" && (args.length === 0 || args.length === 2)) ||
-    ((phase === "dismiss-report" || phase === "check-report" || phase === "check-queue") &&
-      args.length === 1)
+    ((phase === "dismiss-report" || recheck) && args.length === 1)
   )
 ) {
   throw new Error(
-    "Use the configured pilot with record <directory> [--two-questions], finish <directory>, answer <directory> [<question-path> <reply-file>], dismiss-report <directory> <report-path>, check-report <directory> <report-path>, or check-queue <directory> <queue-path>.",
+    "Use the configured pilot with record <directory> [--two-questions], finish <directory>, answer <directory> [<question-path> <reply-file>], check-question <directory> <question-path>, dismiss-report <directory> <report-path>, check-report <directory> <report-path>, or check-queue <directory> <queue-path>.",
   );
 }
 const origin = configuredOrigin;
@@ -96,6 +97,12 @@ function uuid(value: unknown): string {
   const id = text(value);
   assert.match(id, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u);
   return id;
+}
+
+function questionIdFromPath(href: string) {
+  const prefix = "/boards/questions/";
+  assert.ok(href.startsWith(prefix), "Select a public question path from the pilot.");
+  return uuid(href.slice(prefix.length));
 }
 
 async function readReceipt(name: string) {
@@ -246,8 +253,7 @@ try {
     "Site identity does not match the deployment.",
   );
   // Read-only rechecks use their own source even when overall readiness is degraded.
-  if (phase !== "check-queue" && phase !== "check-report")
-    assert.equal((await request("/api/health/ready")).status, 200);
+  if (!recheck) assert.equal((await request("/api/health/ready")).status, 200);
   const buildId = (await readFile(".next/BUILD_ID", "utf8")).trim();
   assert.ok(buildId);
 
@@ -431,6 +437,21 @@ try {
         `Verified dismissal of report ${result.reportId} by ${result.resolvedByUserId} at ${result.resolvedAt}.`,
       );
     }
+  } else if (phase === "check-question") {
+    const checked = await checkPilotQuestion({
+      receipts,
+      siteId,
+      origin,
+      buildId,
+      questionId: questionIdFromPath(args[0]),
+      handoff: await readReceipt("operations-handoff.json"),
+      readDocument: (collection, id) => readData(`/api/collections/${collection}/${id}`),
+      readComments: async (id) =>
+        npRequireCommentListWire(
+          await readData(`/api/collections/forum-posts/${id}/comments?order=oldest&limit=1`),
+        ),
+    });
+    console.log(`${checked.href} — ${checked.detail}`);
   } else if (phase === "answer") {
     const saved = await readReceipt("recorded.json");
     assert.deepEqual([saved.siteId, saved.origin, saved.buildId], [siteId, origin, buildId]);
@@ -438,9 +459,7 @@ try {
     let selection;
     if (args.length) {
       const [href, file] = args;
-      const prefix = "/boards/questions/";
-      assert.ok(href.startsWith(prefix), "Select a question path from the current daily report.");
-      const selectedId = uuid(href.slice(prefix.length));
+      const selectedId = questionIdFromPath(href);
       const { bodyMd } = npRequireCommentCreateRequest({
         bodyMd: (await readFile(file, "utf8")).replace(/\r?\n$/u, ""),
       });
@@ -883,7 +902,7 @@ try {
           nextAction:
             "Run shift-summary.ts with this receipt directory to review recorded follow-ups. Use --live to compare the current daily report and --close at shift end to save the next comparison baseline. " +
             (dailyReport.state === "available"
-              ? "Review the two verified decisions in Agent Studio. Open the current daily report to choose an unanswered question. Run journey.ts answer with this receipt directory, its question path and a reply file. Use journey.ts check-report with a saved report link to look up its current status. To dismiss one, run journey.ts dismiss-report with this receipt directory and the selected report path. To recheck a delayed queue, run journey.ts check-queue with this receipt directory and the selected Jobs link. Follow the report links to check sources with incomplete coverage."
+              ? "Review the two verified decisions in Agent Studio. Open the current daily report to choose an unanswered question. Run journey.ts answer with this receipt directory, its question path and a reply file. Use journey.ts check-question with a saved question link to check for an existing answer. Use journey.ts check-report with a saved report link to look up its current status. To dismiss one, run journey.ts dismiss-report with this receipt directory and the selected report path. To recheck a delayed queue, run journey.ts check-queue with this receipt directory and the selected Jobs link. Follow the report links to check sources with incomplete coverage."
               : "Review the two verified decisions in Agent Studio. Open the daily report path with a staff session to check remaining work."),
         });
       } catch (error) {

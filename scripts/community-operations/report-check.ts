@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readdir } from "node:fs/promises";
 import type { NpReportWireRow } from "@nexpress/core/community-contract";
 import { reportDismissalRow } from "./report-dismissal.js";
 import {
@@ -9,7 +8,7 @@ import {
   receiptId,
   receiptTimestamp,
 } from "./receipts.js";
-import { handoffDailyReport, readShiftCloses } from "./saved-reports.js";
+import { findSavedListing } from "./saved-reports.js";
 
 type Outcome =
   | { state: "open" | "unconfirmed" }
@@ -67,26 +66,15 @@ export async function checkPilotReport(input: {
 }) {
   const { receipts, siteId, origin, buildId, reportId, handoff } = input;
   const deployment = { siteId, origin, buildId };
-  assertSameDeployment(handoff, deployment);
-  assert.equal(handoff.schemaVersion, "np.community-operations-pilot.v1");
-  assert.equal(handoff.scope, "isolated-community-pilot");
   const href = `/admin/community/reports?reportId=${receiptId(reportId)}`;
-  const original = handoffDailyReport(handoff.dailyReport, siteId, origin);
-  let listed = false;
-  function findReport(report: NonNullable<typeof original>) {
-    const card = report.cards.find((card) => card.id === "reports");
-    if (card && card.state !== "unavailable" && card.items?.some((item) => item.href === href))
-      listed = true;
-  }
-  if (original) findReport(original);
-  const names = await readdir(receipts);
-  await readShiftCloses(receipts, names, deployment, original?.asOf, findReport);
+  const listing = await findSavedListing(receipts, deployment, handoff, "reports", href);
+  let listed = listing.listed;
   if (!listed && handoff.reportId === reportId) {
     receiptTimestamp(handoff.reportResolvedAt);
     listed = true;
   }
   const dismissal = `report-dismissal-${reportId}.json`;
-  if (!listed && names.includes(dismissal)) {
+  if (!listed && listing.names.includes(dismissal)) {
     await fromReceipt(receipts, dismissal, (data) => reportDismissalRow(dismissal, data, handoff));
     listed = true;
   }

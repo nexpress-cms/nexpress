@@ -52,7 +52,7 @@ cp "$pilot_sources/moderation-schedule.ts" src/lib/community-operations-moderati
 cp "$pilot_sources/bootstrap.ts" src/lib/bootstrap.ts
 cp "$pilot_sources/prepare.ts" "$pilot_sources/journey.ts" "$pilot_sources/daily-report.ts" \
   "$pilot_sources/pilot-boards.ts" "$pilot_sources/pilot-http.ts" "$pilot_sources/question-follow-up.ts" \
-  "$pilot_sources/report-dismissal.ts" "$pilot_sources/report-check.ts" "$pilot_sources/finish-recovery.ts" \
+  "$pilot_sources/question-check.ts" "$pilot_sources/report-dismissal.ts" "$pilot_sources/report-check.ts" "$pilot_sources/finish-recovery.ts" \
   "$pilot_sources/queue-follow-up.ts" "$pilot_sources/shift-summary.ts" "$pilot_sources/saved-reports.ts" \
   "$pilot_sources/receipts.ts" scripts/community-operations/
 ```
@@ -219,7 +219,7 @@ pnpm exec tsx scripts/community-operations/shift-summary.ts "$pilot_receipts"
 The command reads local files and prints to standard output. It works with the
 web server and Worker stopped. **Needs follow-up** includes pending replies and
 dismissals, delayed or unconfirmed queues, and saved preview links with no
-subsequent receipt. **Verified outcomes** includes confirmed replies, report resolutions and queues
+subsequent receipt. **Verified outcomes** includes official answers, public replies, report resolutions and queues
 last observed clear within the report window.
 
 Counts at the top come from the most recent shift close, or from the original
@@ -334,6 +334,27 @@ If the POST response was lost before a reply ID was saved, recovery requires
 exactly one public reply that matches the reservation. If the thread is
 empty or has several replies, inspect it alongside the pending receipt.
 Rerunning the command with the same receipt never submits another reply.
+
+## Recheck a question from an earlier shift
+
+Copy the question link from the saved shift summary into `question_path`. From
+the pilot project, run the command with the original private receipt directory.
+
+```sh
+pnpm exec tsx scripts/community-operations/journey.ts check-question "$pilot_receipts" "$question_path"
+```
+
+The command reads the public question and its board anonymously and needs no
+fixture password. An official
+answer or a visible reply by any member moves the question to **Verified
+outcomes** with the answer or reply time. A public question with neither stays
+under **Needs follow-up**. If the question has moved boards, is no longer
+public, or a required read fails, its status is unconfirmed.
+
+Each check saves the question ID, deployment, check time and outcome. Repeated
+checks show one entry in the shift summary. An earlier operator reply reservation
+keeps its own verification status. To verify that particular submission, rerun
+the original `answer` command with the same reply file.
 
 ## Recheck a report from an earlier shift
 
