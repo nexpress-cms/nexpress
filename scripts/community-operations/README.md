@@ -251,10 +251,11 @@ last recorded action for each. A newly listed link can belong to older work.
 **Needs confirmation** keeps unresolved items from earlier shifts, including
 those missing from the latest close, and identifies gaps in coverage. A verified
 outcome appears once under **Verified outcomes** when its link is absent and no
-later saved preview has listed it again. When the read fails,
-or a report predates the recorded evidence, the output keeps the historical
-result and marks the current status unconfirmed. Both modes print to standard
-output and leave the receipts intact.
+later saved preview has listed it again. If login or the current read fails,
+the card is unavailable or omitted, or the report predates the evidence, the
+item appears under **Needs confirmation** with its recorded result and time. A
+failed recheck also shows the last known observation when available. Both modes
+print to standard output and leave the receipts intact.
 
 ### Close a shift
 
@@ -423,5 +424,6 @@ A positive count means jobs are still delayed. A complete zero means the
 delay has cleared within the report's rolling 24-hour scope for retained site
 jobs at least 15 minutes past their eligible start. With partial coverage
 (up to 1,000 jobs) the count is a lower bound. A partial zero or unavailable
-source leaves clearance unconfirmed. A report read failure records a null
-count and null report time. Queue inspection uses the staff report's read-only endpoint.
+source leaves clearance unconfirmed. For a previously observed delay, a login
+or report read failure saves the check time with a null count and null report
+time. Queue inspection uses the staff report's read-only endpoint.

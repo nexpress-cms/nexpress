@@ -54,7 +54,7 @@ import { dismissPilotReport } from "./report-dismissal.js";
 import { checkPilotQueue } from "./queue-follow-up.js";
 import { followUpPilotQuestion } from "./question-follow-up.js";
 import { createPilotHttpClient, type Session } from "./pilot-http.js";
-import { readPilotDailyReport } from "./daily-report.js";
+import { readPilotDailyReport, readRequesterDailyReport } from "./daily-report.js";
 
 const [phase, directory, ...args] = process.argv.slice(2);
 const recheck = phase === "check-question" || phase === "check-report" || phase === "check-queue";
@@ -80,7 +80,8 @@ if (
 const origin = configuredOrigin;
 const pilot = communityPilot;
 const receipts = resolve(directory);
-const { request, login } = createPilotHttpClient(origin, password);
+const client = createPilotHttpClient(origin, password);
+const { request, login } = client;
 
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -366,7 +367,6 @@ try {
     console.log("One report and five original comment observations recorded.");
   } else if (phase === "check-queue") {
     const handoff = await readReceipt("operations-handoff.json");
-    const requester = await login("requester", false);
     const { result, path } = await checkPilotQueue({
       siteJobQueues: NP_OPERATOR_SITE_JOB_QUEUES_V1,
       siteId,
@@ -375,7 +375,7 @@ try {
       receipts,
       handoff,
       href: args[0],
-      readReport: () => readPilotDailyReport(siteId, origin, (path) => request(path, requester)),
+      readReport: () => readRequesterDailyReport(siteId, origin, client),
     });
     const describe = (observation: typeof result.after) => {
       if (observation.count === null) return "unavailable";

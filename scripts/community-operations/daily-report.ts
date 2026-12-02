@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { createPilotHttpClient } from "./pilot-http.js";
 
 const path = "/api/admin/ops/community-daily-report";
 
@@ -80,4 +81,14 @@ export async function readPilotDailyReport(
   } catch {
     return unavailable;
   }
+}
+
+export function readRequesterDailyReport(
+  siteId: string,
+  origin: string,
+  client: ReturnType<typeof createPilotHttpClient>,
+) {
+  return readPilotDailyReport(siteId, origin, async (path) =>
+    client.request(path, await client.login("requester", false)),
+  );
 }
