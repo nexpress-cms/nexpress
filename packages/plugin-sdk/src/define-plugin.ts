@@ -1,6 +1,7 @@
 import {
   npAnalyzePageTemplateRegistry,
   npAnalyzePluginDefinitionContract,
+  npCollectPluginAdminActionReferences,
   npAnalyzePluginScheduledTasks,
   npPageTemplateKeys,
   npPluginTranslationKeys,
@@ -283,6 +284,7 @@ function deriveCapabilities(
   if (definition.admin) {
     const hasPluginPanel =
       definition.admin.settings !== undefined ||
+      Boolean(definition.admin.studioRecipes?.length) ||
       Boolean(definition.admin.widgets?.length) ||
       Boolean(definition.admin.actions?.length) ||
       Boolean(definition.admin.tables?.length);
@@ -367,6 +369,7 @@ function deriveProvides(
   const adminExtensionLabels = definition.admin
     ? [
         ...(definition.admin.settings ? ["settings"] : []),
+        ...(definition.admin.studioRecipes?.length ? ["studioRecipes"] : []),
         ...(definition.admin.widgets?.length ? ["widgets"] : []),
         ...(definition.admin.actions?.length ? ["actions"] : []),
         ...(definition.admin.tables?.length ? ["tables"] : []),
@@ -387,61 +390,6 @@ function deriveProvides(
     scheduledTasks: merge(declared?.scheduledTasks, scheduledTaskIds),
     hooks: merge(declared?.hooks, hookNames),
   };
-}
-
-type AdminActionReference = {
-  actionId: string;
-  expectedKind: NpPluginActionKind | null;
-  location: string;
-};
-
-function collectAdminActionReferences(admin: NpAdminExtension | undefined): AdminActionReference[] {
-  if (!admin) return [];
-  const references: AdminActionReference[] = [];
-  const addWidgets = (widgets: NpAdminExtension["widgets"], location: string): void => {
-    for (const widget of widgets ?? []) {
-      references.push({
-        actionId: widget.actionId,
-        expectedKind: widget.kind,
-        location: `${location}.${widget.id}`,
-      });
-    }
-  };
-  const addActions = (actions: NpAdminExtension["actions"], location: string): void => {
-    for (const action of actions ?? []) {
-      // Admin buttons intentionally accept every action kind. Existing
-      // plugins commonly share a metric/status handler with a manual button.
-      references.push({
-        actionId: action.actionId,
-        expectedKind: null,
-        location: `${location}.${action.id}`,
-      });
-    }
-  };
-
-  addWidgets(admin.widgets, "admin.widgets");
-  addActions(admin.actions, "admin.actions");
-  for (const table of admin.tables ?? []) {
-    references.push({
-      actionId: table.rowsActionId,
-      expectedKind: "table",
-      location: `admin.tables.${table.id}`,
-    });
-    for (const action of table.rowActions ?? []) {
-      if (action.type === "download") continue;
-      references.push({
-        actionId: action.actionId,
-        expectedKind: "action",
-        location: `admin.tables.${table.id}.rowActions.${action.id}`,
-      });
-    }
-  }
-  for (const tab of admin.collectionTabs ?? []) {
-    addWidgets(tab.widgets, `admin.collectionTabs.${tab.id}.widgets`);
-    addActions(tab.actions, `admin.collectionTabs.${tab.id}.actions`);
-  }
-  addWidgets(admin.dashboardWidgets, "admin.dashboardWidgets");
-  return references;
 }
 
 function validateAdminDownloadRoutes(
@@ -477,7 +425,7 @@ function validateActionRegistry(
   admin: NpAdminExtension | undefined,
   hasSetup: boolean,
 ): void {
-  const references = collectAdminActionReferences(admin);
+  const references = npCollectPluginAdminActionReferences(admin);
   for (const reference of references) {
     if (reference.actionId === "." || reference.actionId === "..") {
       throw new Error(

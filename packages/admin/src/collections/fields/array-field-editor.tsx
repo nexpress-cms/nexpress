@@ -1,11 +1,10 @@
 import { Plus, Trash2 } from "lucide-react";
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import type { NpArrayField, NpFieldConfig } from "@nexpress/core";
 import type { Control } from "react-hook-form";
-import { useFieldArray } from "react-hook-form";
+import { useFieldArray, useFormState } from "react-hook-form";
 
 import { Button } from "../../ui/button.js";
-import { FormDescription, FormItem, FormLabel, FormMessage } from "../../ui/form.js";
 
 interface RenderFieldArgs {
   field: NpFieldConfig;
@@ -62,14 +61,29 @@ export function ArrayFieldEditor({ field, control, name, renderField }: ArrayFie
   });
   const canAdd = field.maxRows === undefined || fields.length < field.maxRows;
 
+  const id = useId();
+  const formState = useFormState({ control, name, exact: true });
+  const { error } = control.getFieldState(name, formState);
+  const message = error?.root?.message ?? error?.message;
+  const description = field.admin?.description;
+  const describedBy = [description && id + "-description", message && id + "-error"]
+    .filter(Boolean)
+    .join(" ");
+
   return (
-    <FormItem className="min-w-0">
-      <div className="min-w-0 space-y-1">
-        <FormLabel className="break-words">{field.label ?? field.name}</FormLabel>
-        {field.admin?.description ? (
-          <FormDescription className="break-words">{field.admin.description}</FormDescription>
-        ) : null}
-      </div>
+    <fieldset
+      className="min-w-0 space-y-2"
+      aria-describedby={describedBy || undefined}
+      aria-invalid={message ? true : undefined}
+    >
+      <legend className="max-w-full break-words text-sm font-medium">
+        {field.label ?? field.name}
+      </legend>
+      {description ? (
+        <p id={id + "-description"} className="break-words text-sm text-muted-foreground">
+          {description}
+        </p>
+      ) : null}
 
       <div className="min-w-0 space-y-4">
         {fields.map((item, index) => {
@@ -136,7 +150,11 @@ export function ArrayFieldEditor({ field, control, name, renderField }: ArrayFie
         </Button>
       </div>
 
-      <FormMessage />
-    </FormItem>
+      {message ? (
+        <p id={id + "-error"} className="text-sm text-destructive">
+          {message}
+        </p>
+      ) : null}
+    </fieldset>
   );
 }

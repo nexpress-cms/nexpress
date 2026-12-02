@@ -30,6 +30,24 @@ describe("definePlugin — capability derivation", () => {
     expect(npRouteMethods).toEqual(npPluginApiRouteMethods);
   });
 
+  it("declares Studio recipe actions for the staff panel and verifies each registration", () => {
+    const admin = {
+      studioRecipes: [
+        { id: "checks", readActionId: "read", configureActionId: "configure", runActionId: "run" },
+      ],
+    };
+    const action = { kind: "action" as const, handler: () => Promise.resolve({ ok: true }) };
+    const actions = { read: action, configure: action, run: action };
+    const plugin = definePlugin({ manifest: baseManifest, admin, actions });
+    expect(plugin.manifest.capabilities).toContain("admin:panel");
+    expect(plugin.manifest.provides.adminExtensions).toContain("studioRecipes");
+    expect(() =>
+      definePlugin({ manifest: baseManifest, admin, actions: { read: action, run: action } }),
+    ).toThrow(
+      /admin.studioRecipes.checks.configureActionId references missing action "configure"/u,
+    );
+  });
+
   it("auto-adds api:route when routes are declared", () => {
     const plugin = definePlugin({
       manifest: { ...baseManifest },

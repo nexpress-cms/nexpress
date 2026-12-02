@@ -1,0 +1,137 @@
+import { describe, expect, it } from "vitest";
+
+import { inventoryFacts, notificationFacts, returnFacts } from "./operations-sources.js";
+
+const id = "11111111-1111-4111-8111-111111111111";
+const orderId = "22222222-2222-4222-8222-222222222222";
+
+describe("Shop operations observations", () => {
+  it("tracks the exact option through sellout, low stock, replenishment and retirement", () => {
+    const product = {
+      id,
+      siteId: "default",
+      status: "published",
+      visibility: "public",
+      trackInventory: true,
+      sku: "MUG",
+      stockQuantity: 105,
+      lowStockThreshold: 5,
+    };
+    const key = `product:${id}:BLUE`;
+    const previous = new Set([key]);
+    const read = (stockQuantity: number, enabled = true) =>
+      inventoryFacts(
+        {
+          ...product,
+          variants: [
+            { name: "Blue", sku: "BLUE", stockQuantity, enabled },
+            { name: "Red", sku: "RED", stockQuantity: 105, enabled: true },
+          ],
+        },
+        "merch-products",
+        previous,
+      ).find((row) => row.key === key);
+    expect(read(0)).toMatchObject({
+      priority: "urgent",
+      outcome: "open",
+      href: `/admin/collections/merch-products/${id}`,
+    });
+    expect(read(5)).toMatchObject({ priority: "attention", outcome: "open" });
+    expect(read(6)).toMatchObject({ outcome: "resolved" });
+    expect(read(6, false)).toMatchObject({ outcome: "retired" });
+    expect(
+      inventoryFacts({ ...product, visibility: "private" }, "merch-products", previous),
+    ).toEqual([
+      expect.objectContaining({
+        key,
+        outcome: "retired",
+        evidence: expect.stringContaining("private"),
+      }),
+    ]);
+    // A disappeared option has no positive retirement evidence.
+    expect(inventoryFacts(product, "merch-products", previous).some((row) => row.key === key)).toBe(
+      false,
+    );
+  });
+
+  it("closes only the evidenced return stage and starts a fresh receipt deadline at approval", () => {
+    const start = "2026-12-01T00:00:00.000Z";
+    const decision = "2026-12-02T03:00:00.000Z";
+    const now = new Date("2026-12-02T04:00:00.000Z");
+    const settings = {
+      enabled: true,
+      intervalMinutes: 60,
+      returnReviewHours: 24,
+      returnReceiptHours: 48,
+    } as const;
+    const request = {
+      id,
+      orderId,
+      status: "requested",
+      requestedAt: start,
+      updatedAt: start,
+      decidedAt: null,
+      receivedAt: null,
+      detail: "private customer detail",
+      operatorNote: "private note",
+    } as const;
+    const pending = returnFacts(request, settings, now);
+    expect(pending).toEqual([
+      expect.objectContaining({
+        outcome: "open",
+        priority: "urgent",
+        evidence: expect.stringContaining("28h"),
+      }),
+    ]);
+    const approved = returnFacts(
+      { ...request, status: "approved", decidedAt: decision, updatedAt: decision },
+      settings,
+      now,
+    );
+    expect(approved).toEqual([
+      expect.objectContaining({ key: pending[0].key, outcome: "resolved" }),
+      expect.objectContaining({
+        key: `return:${orderId}:${id}:receipt`,
+        outcome: "open",
+        priority: "watch",
+        evidence: expect.stringContaining("1h"),
+      }),
+    ]);
+    expect(JSON.stringify(approved)).not.toContain("private");
+    expect(
+      returnFacts(
+        { ...request, status: "cancelled", decidedAt: decision, updatedAt: decision },
+        settings,
+        now,
+      ),
+    ).toEqual([expect.objectContaining({ key: pending[0].key, outcome: "retired" })]);
+  });
+
+  it("distinguishes each channel's dispatch record, staff retry, send and suppression", () => {
+    const event = {
+      id,
+      orderId,
+      kind: "payment.succeeded",
+      inboxStatus: "sent",
+      emailStatus: "attention",
+      attempts: 5,
+      nextAttemptAt: null,
+    } as const;
+    const first = notificationFacts(event);
+    expect(first).toEqual([
+      expect.objectContaining({ key: expect.stringMatching(/:inbox$/), outcome: "resolved" }),
+      expect.objectContaining({
+        key: expect.stringMatching(/:email$/),
+        outcome: "open",
+        priority: "urgent",
+      }),
+    ]);
+    const email = (state: "pending" | "suppressed" | "sent") =>
+      notificationFacts({ ...event, emailStatus: state, attempts: 0 }).find(
+        (row) => row.key === first[1].key,
+      );
+    expect(email("pending")).toMatchObject({ outcome: "open", priority: "attention" });
+    expect(email("suppressed")).toMatchObject({ outcome: "retired" });
+    expect(email("sent")).toMatchObject({ outcome: "resolved" });
+  });
+});

@@ -149,6 +149,13 @@ export interface PluginCapabilityRequirement {
  * `getPluginAdminExtension(id)` and renders it with its own primitives.
  */
 export interface PluginAdminExtension {
+  /** Staff-dispatched actions consumed by a host-supported Studio recipe view. */
+  studioRecipes?: Array<{
+    id: string;
+    readActionId: string;
+    configureActionId: string;
+    runActionId: string;
+  }>;
   settings?: {
     title?: string;
     description?: string;

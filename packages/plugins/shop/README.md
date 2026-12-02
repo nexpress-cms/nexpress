@@ -19,6 +19,10 @@ export default defineConfig({
 Run `pnpm schema:gen && pnpm db:generate && pnpm db:migrate` after adding the
 collections.
 
+Administrators can enable **Agent Studio → Shop operations check** to review
+prioritized stock, return and order-notification signals and verify their outcomes
+at the next check. See the [store check guide](https://github.com/nexpress-cms/nexpress/blob/main/docs/plugin-shop.md#agent-studio-store-checks).
+
 It provides:
 
 - product, category, promotion, private shipping-policy, and verified-purchase

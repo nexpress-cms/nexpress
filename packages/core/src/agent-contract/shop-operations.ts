@@ -1,0 +1,165 @@
+import { npIsCanonicalSiteId } from "../sites/id-contract.js";
+
+/** A deterministic, Shop-owned Studio recipe. No provider connection or Gateway scope is required. */
+export const npShopOperationsRecipe = {
+  id: "shop.operations-check",
+  read: "readOperationsCheck",
+  configure: "configureOperationsCheck",
+  run: "runOperationsCheck",
+  schedule: "shop-operations-check",
+  sources: ["inventory", "returns", "notifications"],
+  intervals: [15, 60, 240, 1440],
+  maxItemsPerSource: 40,
+} as const;
+
+export type NpShopCheckSource = (typeof npShopOperationsRecipe.sources)[number];
+export type NpShopCheckCoverage = "complete" | "partial" | "unavailable";
+export interface NpShopCheckSettings {
+  enabled: boolean;
+  intervalMinutes: (typeof npShopOperationsRecipe.intervals)[number];
+  returnReviewHours: number;
+  returnReceiptHours: number;
+}
+
+export interface NpShopCheckItem {
+  source: NpShopCheckSource;
+  /** Stable per site and source. Includes the option, return stage or notification channel. */
+  key: string;
+  label: string;
+  priority: "urgent" | "attention" | "watch";
+  evidence: string;
+  nextAction: string;
+  href: string;
+  status: "new" | "ongoing" | "resolved" | "retired" | "unconfirmed";
+  firstSeenAt: string;
+  /** Last successful observation of this item, even when a later check could not confirm it. */
+  observedAt: string;
+}
+
+export interface NpShopCheckReport {
+  sequence: number;
+  checkedAt: string;
+  coverage: Record<NpShopCheckSource, NpShopCheckCoverage>;
+  items: NpShopCheckItem[];
+}
+
+export interface NpShopCheckState {
+  siteId: string;
+  revision: number;
+  settings: NpShopCheckSettings;
+  report: NpShopCheckReport | null;
+}
+
+function record(value: unknown, keys: string[]): value is Record<string, unknown> {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.keys(value).length === keys.length &&
+    keys.every((key) => Object.hasOwn(value, key))
+  );
+}
+
+function integer(value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
+}
+
+function timestamp(value: unknown): value is string {
+  if (typeof value !== "string" || value.length !== 24) return false;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) && new Date(ms).toISOString() === value;
+}
+
+function text(value: unknown, max: number): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= max &&
+    Array.from(value).every((char) => char >= " " && char !== "\u007f")
+  );
+}
+
+export function npIsShopCheckSettings(value: unknown): value is NpShopCheckSettings {
+  return (
+    record(value, ["enabled", "intervalMinutes", "returnReviewHours", "returnReceiptHours"]) &&
+    typeof value.enabled === "boolean" &&
+    npShopOperationsRecipe.intervals.some((interval) => interval === value.intervalMinutes) &&
+    integer(value.returnReviewHours, 1, 720) &&
+    integer(value.returnReceiptHours, 1, 720)
+  );
+}
+
+function checkItem(value: unknown, checkedAt: string): value is NpShopCheckItem {
+  return (
+    record(value, [
+      "source",
+      "key",
+      "label",
+      "priority",
+      "evidence",
+      "nextAction",
+      "href",
+      "status",
+      "firstSeenAt",
+      "observedAt",
+    ]) &&
+    npShopOperationsRecipe.sources.some((source) => source === value.source) &&
+    text(value.key, 200) &&
+    /^[a-zA-Z0-9_:.-]+$/u.test(value.key) &&
+    text(value.label, 320) &&
+    text(value.evidence, 800) &&
+    text(value.nextAction, 320) &&
+    ["urgent", "attention", "watch"].some((priority) => priority === value.priority) &&
+    ["new", "ongoing", "resolved", "retired", "unconfirmed"].some(
+      (status) => status === value.status,
+    ) &&
+    typeof value.href === "string" &&
+    value.href.length <= 256 &&
+    (value.href === "/admin/plugins/shop" ||
+      value.href === "/admin/plugins/shop#shop-returns" ||
+      value.href === "/admin/plugins/shop#shop-order-notifications" ||
+      /^\/admin\/collections\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+$/u.test(value.href)) &&
+    timestamp(value.firstSeenAt) &&
+    timestamp(value.observedAt) &&
+    value.firstSeenAt <= value.observedAt &&
+    value.observedAt <= checkedAt
+  );
+}
+
+export function npIsShopCheckState(value: unknown): value is NpShopCheckState {
+  if (
+    !record(value, ["siteId", "revision", "settings", "report"]) ||
+    !npIsCanonicalSiteId(value.siteId) ||
+    !integer(value.revision, 0) ||
+    !npIsShopCheckSettings(value.settings)
+  )
+    return false;
+  const report = value.report;
+  if (report === null) return true;
+  if (
+    !record(report, ["sequence", "checkedAt", "coverage", "items"]) ||
+    !integer(report.sequence, 1) ||
+    !timestamp(report.checkedAt) ||
+    !record(report.coverage, [...npShopOperationsRecipe.sources]) ||
+    !Object.values(report.coverage).every(
+      (level) => level === "complete" || level === "partial" || level === "unavailable",
+    ) ||
+    !Array.isArray(report.items) ||
+    report.items.length > 6 * npShopOperationsRecipe.maxItemsPerSource
+  )
+    return false;
+  const keys = new Set<string>();
+  const counts = new Map<string, number>();
+  for (const item of report.items) {
+    if (!checkItem(item, report.checkedAt)) return false;
+    const key = item.source + ":" + item.key;
+    const group =
+      item.source +
+      (item.status === "resolved" || item.status === "retired" ? ":closed" : ":active");
+    const count = (counts.get(group) ?? 0) + 1;
+    if (keys.has(key) || count > npShopOperationsRecipe.maxItemsPerSource) return false;
+    keys.add(key);
+    counts.set(group, count);
+  }
+  return true;
+}
