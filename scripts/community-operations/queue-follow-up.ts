@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { parsePilotDailyReport, type readPilotDailyReport } from "./daily-report.js";
+import type { readPilotDailyReport } from "./daily-report.js";
 import { createReceipt, readReceipt, receiptObject } from "./receipts.js";
+import { handoffDailyReport, readShiftCloses } from "./saved-reports.js";
 
 type DailyReport = Awaited<ReturnType<typeof readPilotDailyReport>>;
 type Observation = {
@@ -76,7 +77,39 @@ export async function checkPilotQueue(input: {
   const dir = join(input.receipts, `queue-follow-up-${queue}`);
   const firstPath = join(dir, "first.json");
   const first = await readReceipt(firstPath);
+  const original = handoffDailyReport(handoff.dailyReport, siteId, origin);
+  let savedDelay: Observation | undefined;
+  function rememberDelay(report: NonNullable<typeof original>) {
+    const observation = observeQueue(report, siteId, href, siteJobQueues);
+    if (
+      observation.count !== null &&
+      observation.count > 0 &&
+      (!savedDelay?.asOf || Date.parse(report.asOf) >= Date.parse(savedDelay.asOf))
+    )
+      savedDelay = observation;
+  }
+  if (original && !first) rememberDelay(original);
+  const closing = await readShiftCloses(
+    input.receipts,
+    await readdir(input.receipts),
+    subject,
+    original?.asOf,
+    (report) => {
+      if (
+        !first &&
+        report.cards.find((card) => card.id === "jobs")?.items?.some((item) => item.href === href)
+      ) {
+        rememberDelay(report);
+      }
+    },
+  );
   const after = observeQueue(await input.readReport(), siteId, href, siteJobQueues);
+  const lastReport = closing ?? original;
+  assert.ok(
+    !lastReport || !after.asOf || Date.parse(after.asOf) >= Date.parse(lastReport.asOf),
+    "The report predates recorded evidence.",
+  );
+
   const checkedAt = new Date().toISOString();
 
   function comparison(before: Observation) {
@@ -92,7 +125,8 @@ export async function checkPilotQueue(input: {
     );
     const state = queueDelayState(after);
     const change =
-      before.asOf !== after.asOf &&
+      after.asOf !== null &&
+      Date.parse(before.asOf) !== Date.parse(after.asOf) &&
       before.coverage === "complete" &&
       after.coverage === "complete" &&
       after.count !== null
@@ -122,23 +156,10 @@ export async function checkPilotQueue(input: {
   }
   if (first) return saveRecheck(first);
 
-  const snapshot = handoff.dailyReport;
-  let before = after;
-  if (snapshot !== undefined) {
-    receiptObject(snapshot);
-    if (snapshot.state === "available") {
-      const original = observeQueue(
-        parsePilotDailyReport(snapshot, siteId, origin),
-        siteId,
-        href,
-        siteJobQueues,
-      );
-      if (original.count !== null && original.count > 0) before = original;
-    } else assert.equal(snapshot.state, "unavailable");
-  }
+  const before = savedDelay ?? after;
   assert.ok(
     before.count !== null && before.count > 0,
-    `Select a delayed queue listed in the handoff or current report. Current Jobs coverage is ${after.coverage}.`,
+    `Select a delayed queue listed in the handoff, a shift close or the current report. Current Jobs coverage is ${after.coverage}.`,
   );
   const result = comparison(before);
   await mkdir(dir, { recursive: true, mode: 0o700 });
