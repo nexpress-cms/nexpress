@@ -1,9 +1,14 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
+import {
+  npParseShopNotificationCheckKey,
+  type NpShopNotificationRetryReview,
+} from "@nexpress/core/agent-contract";
 import { createNotification } from "@nexpress/core/community";
 import { getDb, npMembers, npNotifications, npPluginStorage } from "@nexpress/core/db";
 import { getEmailAdapter, sendEmail } from "@nexpress/core/email";
 import { requireSiteId } from "@nexpress/core/sites";
+import type { NpPluginContext } from "@nexpress/plugin-sdk";
 import { and, asc, desc, eq, inArray, like, lte, or, sql } from "drizzle-orm";
 
 import { npShopCartOwnerStorageSegment, type NpShopCartOwner } from "./cart-service.js";
@@ -16,6 +21,7 @@ import {
   npProjectShopOrderNotification,
   npRequireShopOrderNotificationPrivate,
   npRequireShopOrderNotificationStorage,
+  npShopOrderNotificationKinds,
   npShopOrderNotificationLimits,
   type NpShopOrderNotificationKind,
   type NpShopOrderNotificationListWire,
@@ -807,6 +813,117 @@ export async function npListRecentShopOrderNotifications(): Promise<
   });
 }
 
+function resetAttentionEvent(
+  event: NpShopOrderNotificationStorage,
+): NpShopOrderNotificationStorage {
+  return npRequireShopOrderNotificationStorage({
+    ...event,
+    status: "pending",
+    inboxStatus: event.inboxStatus === "attention" ? "pending" : event.inboxStatus,
+    emailStatus: event.emailStatus === "attention" ? "pending" : event.emailStatus,
+    attempts: 0,
+    nextAttemptAt: null,
+    lastErrorCode: null,
+  });
+}
+
+type RetryOperation = "review" | "retry";
+
+function hasRetryFields(input: unknown, keys: string[]): input is Record<string, unknown> {
+  return (
+    input !== null &&
+    typeof input === "object" &&
+    !Array.isArray(input) &&
+    Object.keys(input).length === keys.length &&
+    keys.every((key) => Object.hasOwn(input, key))
+  );
+}
+
+async function selectedNotificationRetry(operation: RetryOperation, input: unknown) {
+  const keys = operation === "retry" ? ["siteId", "key", "version"] : ["siteId", "key"];
+  if (!hasRetryFields(input, keys) || typeof input.key !== "string") return null;
+  const siteId = await requireSiteId();
+  const { key, version: expected } = input;
+  const subject = npParseShopNotificationCheckKey(key);
+  if (siteId !== input.siteId || !subject) return null;
+  if (operation === "retry" && (typeof expected !== "string" || !/^[a-f0-9]{64}$/u.test(expected)))
+    return null;
+  const kind = npShopOrderNotificationKinds.find((kind) => kind === subject.kind);
+  if (!kind) return null;
+
+  const db = getDb();
+  const currentEvent = and(
+    eq(npPluginStorage.pluginId, NP_SHOP_PLUGIN_ID),
+    eq(npPluginStorage.siteId, siteId),
+    eq(npPluginStorage.key, eventStorageKey(subject.orderId, kind)),
+    sql`${npPluginStorage.expiresAt} > clock_timestamp()`,
+  );
+  const [row] = await db
+    .select({
+      key: npPluginStorage.key,
+      value: npPluginStorage.value,
+      expiresAt: npPluginStorage.expiresAt,
+      updatedAt: npPluginStorage.updatedAt,
+      revision: sql<string>`xmin::text`,
+    })
+    .from(npPluginStorage)
+    .where(currentEvent);
+  if (!row) return null;
+  const event = requireEventRow(row);
+  if (
+    event.id !== subject.eventId ||
+    event.status !== "attention" ||
+    event.inboxStatus === "pending" ||
+    event.emailStatus === "pending"
+  )
+    return null;
+  const channels = (["inbox", "email"] as const).filter(
+    (channel) => (channel === "inbox" ? event.inboxStatus : event.emailStatus) === "attention",
+  );
+  if (!channels.includes(subject.channel)) return null;
+  // A retry that later exhausts its attempts again is a new decision even if its JSON is identical.
+  const version = createHash("sha256")
+    .update(JSON.stringify([siteId, key, row.revision, row.updatedAt.toISOString()]))
+    .digest("hex");
+  if (operation === "review") {
+    return {
+      siteId,
+      key,
+      version,
+      channels,
+      attempts: event.attempts,
+    } satisfies NpShopNotificationRetryReview;
+  }
+  if (expected !== version) return null;
+  const updated = await db
+    .update(npPluginStorage)
+    .set({ value: resetAttentionEvent(event), updatedAt: new Date() })
+    .where(and(currentEvent, sql`xmin::text = ${row.revision}`))
+    .returning({ key: npPluginStorage.key });
+  return updated.length === 1 ? { siteId, key, queued: true as const } : null;
+}
+
+export function shopNotificationRetryAction(operation: RetryOperation) {
+  return {
+    kind: "action" as const,
+    async handler(input: unknown, ctx: NpPluginContext) {
+      if (ctx.actionInvocation?.kind !== "staff") {
+        return { ok: false, error: "Order notification recovery requires a direct staff action." };
+      }
+      try {
+        const data = await selectedNotificationRetry(operation, input);
+        if (data) return { ok: true, data };
+      } catch {
+        // Storage and validation errors can contain private order data.
+      }
+      return {
+        ok: false,
+        error: "Refresh the store check and review the current notification before retrying.",
+      };
+    },
+  };
+}
+
 export async function npRetryShopOrderNotifications(): Promise<number> {
   const siteId = await requireSiteId();
   const db = getDb();
@@ -815,6 +932,7 @@ export async function npRetryShopOrderNotifications(): Promise<number> {
       key: npPluginStorage.key,
       value: npPluginStorage.value,
       expiresAt: npPluginStorage.expiresAt,
+      revision: sql<string>`xmin::text`,
     })
     .from(npPluginStorage)
     .where(
@@ -835,15 +953,7 @@ export async function npRetryShopOrderNotifications(): Promise<number> {
     } catch {
       continue;
     }
-    const value = npRequireShopOrderNotificationStorage({
-      ...event,
-      status: "pending",
-      inboxStatus: event.inboxStatus === "attention" ? "pending" : event.inboxStatus,
-      emailStatus: event.emailStatus === "attention" ? "pending" : event.emailStatus,
-      attempts: 0,
-      nextAttemptAt: null,
-      lastErrorCode: null,
-    });
+    const value = resetAttentionEvent(event);
     const updated = await db
       .update(npPluginStorage)
       .set({ value, updatedAt: new Date() })
@@ -854,6 +964,7 @@ export async function npRetryShopOrderNotifications(): Promise<number> {
           eq(npPluginStorage.key, row.key),
           sql`${npPluginStorage.value}->>'id' = ${event.id}`,
           sql`${npPluginStorage.value}->>'status' = 'attention'`,
+          sql`xmin::text = ${row.revision}`,
         ),
       )
       .returning({ key: npPluginStorage.key });

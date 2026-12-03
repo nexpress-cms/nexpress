@@ -116,6 +116,8 @@ describe("shop factory", () => {
       { id: "recentOrderNotifications", kind: "table" },
       { id: "reconcileOrderNotifications", kind: "action" },
       { id: "retryOrderNotifications", kind: "action" },
+      { id: "reviewOrderNotificationRetry", kind: "action" },
+      { id: "retryOrderNotification", kind: "action" },
       { id: "countProducts", kind: "metric" },
       { id: "countLowStockProducts", kind: "metric" },
       { id: "countActiveCarts", kind: "metric" },

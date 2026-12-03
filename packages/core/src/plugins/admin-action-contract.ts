@@ -127,13 +127,22 @@ export function npCollectPluginAdminActionReferences(
 
   for (const [index, recipe] of readEntries(admin.studioRecipes).entries()) {
     if (!isRecord(recipe)) continue;
+    const location = `admin.studioRecipes.${readId(recipe.id, index.toString())}`;
     for (const field of ["readActionId", "configureActionId", "runActionId"] as const) {
       const actionId = recipe[field];
       if (typeof actionId !== "string" || !actionId.length) continue;
       references.push({
         actionId,
         expectedKind: "action",
-        location: `admin.studioRecipes.${readId(recipe.id, index.toString())}.${field}`,
+        location: `${location}.${field}`,
+      });
+    }
+    for (const [position, actionId] of readEntries(recipe.followUpActionIds).entries()) {
+      if (typeof actionId !== "string" || !actionId.length) continue;
+      references.push({
+        actionId,
+        expectedKind: "action",
+        location: `${location}.followUpActionIds.${position}`,
       });
     }
   }

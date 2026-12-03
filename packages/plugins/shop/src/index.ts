@@ -5,7 +5,10 @@ import {
   type NpPluginContext,
   type NpPluginPageRouteRegistration,
 } from "@nexpress/plugin-sdk";
-import { npShopOperationsRecipe } from "@nexpress/core/agent-contract";
+import {
+  npShopNotificationRetryActions,
+  npShopOperationsRecipe,
+} from "@nexpress/core/agent-contract";
 import { registerNotificationKind } from "@nexpress/core/community";
 
 import { createShopCheckActions, runScheduledShopCheck } from "./operations-service.js";
@@ -300,6 +303,7 @@ import {
   npListRecentShopOrderNotifications,
   npProcessShopOrderNotifications,
   npRetryShopOrderNotifications,
+  shopNotificationRetryAction,
 } from "./order-notification-service.js";
 import { NP_SHOP_ORDER_NOTIFICATION_KIND } from "./order-notification-contract.js";
 import {
@@ -2021,6 +2025,7 @@ export function createShop(options: NpShopOptions = {}) {
           readActionId: npShopOperationsRecipe.read,
           configureActionId: npShopOperationsRecipe.configure,
           runActionId: npShopOperationsRecipe.run,
+          followUpActionIds: Object.values(npShopNotificationRetryActions),
         },
       ],
       dashboardWidgets: [
@@ -4783,6 +4788,8 @@ export function createShop(options: NpShopOptions = {}) {
           }
         },
       },
+      [npShopNotificationRetryActions.review]: shopNotificationRetryAction("review"),
+      [npShopNotificationRetryActions.retry]: shopNotificationRetryAction("retry"),
       countProducts: {
         kind: "metric",
         handler: async (_data, ctx) => {

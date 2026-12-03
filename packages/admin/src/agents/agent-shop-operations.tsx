@@ -9,15 +9,14 @@ import {
   type NpShopCheckSettings,
   type NpShopCheckState,
 } from "@nexpress/core/agent-contract";
-import { npFetch } from "../lib/api-client.js";
-import { npDecodePluginActionResult } from "../lib/plugin-action-results.js";
 import { Badge } from "../ui/badge.js";
 import { Button } from "../ui/button.js";
 import { Card, CardContent, CardHeader, CardTitle } from "../ui/card.js";
 import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
-import { AgentStudioApiError, responseError } from "./agent-studio-api.js";
+import { AgentStudioApiError } from "./agent-studio-api.js";
 import { AgentStudioFrame } from "./agent-studio-frame.js";
+import { postShopStaffAction, ShopNotificationRetry } from "./shop-notification-retry.js";
 
 const recipe = npShopOperationsRecipe;
 type Operation = "read" | "configure" | "run";
@@ -127,7 +126,14 @@ function CheckTime({ value }: { value: string }) {
   return <time dateTime={value}>{new Date(value).toLocaleString()}</time>;
 }
 
-export function ShopCheckResults({ report }: { report: NpShopCheckReport }) {
+export function ShopCheckResults({
+  report,
+  notificationRetrySiteId,
+}: {
+  report: NpShopCheckReport;
+  notificationRetrySiteId?: string;
+}) {
+  const [queuedKeys, setQueuedKeys] = React.useState<string[]>([]);
   const complete = recipe.sources.every((source) => report.coverage[source] === "complete");
   const sections = [
     {
@@ -226,6 +232,17 @@ export function ShopCheckResults({ report }: { report: NpShopCheckReport }) {
                       First seen <CheckTime value={item.firstSeenAt} /> · Last observed{" "}
                       <CheckTime value={item.observedAt} />
                     </p>
+                    {notificationRetrySiteId &&
+                      item.source === "notifications" &&
+                      item.priority === "urgent" &&
+                      (item.status === "new" || item.status === "ongoing") && (
+                        <ShopNotificationRetry
+                          siteId={notificationRetrySiteId}
+                          itemKey={item.key}
+                          queuedKeys={queuedKeys}
+                          onQueued={(key) => setQueuedKeys((keys) => [...keys, key])}
+                        />
+                      )}
                   </li>
                 ))}
               </ul>
@@ -236,7 +253,13 @@ export function ShopCheckResults({ report }: { report: NpShopCheckReport }) {
   );
 }
 
-export function AgentShopOperationsView({ siteId }: { siteId: string }) {
+export function AgentShopOperationsView({
+  siteId,
+  notificationRetryAvailable = false,
+}: {
+  siteId: string;
+  notificationRetryAvailable?: boolean;
+}) {
   const [state, setState] = React.useState<NpShopCheckState | null>(null);
   const [pending, setPending] = React.useState<Operation | null>("read");
   const [notice, setNotice] = React.useState("");
@@ -254,23 +277,15 @@ export function AgentShopOperationsView({ siteId }: { siteId: string }) {
       setError("");
       setFailure(null);
       try {
-        const response = await npFetch(`/api/plugins/shop/actions/${recipe[operation]}`, {
-          method: "POST",
-          cache: "no-store",
-          signal: controller.signal,
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        if (!response.ok) throw await responseError(response);
-        const result = npDecodePluginActionResult(await response.json(), "action");
-        if (!result.ok || !npIsShopCheckState(result.data)) throw new Error("Invalid check state");
+        const data = await postShopStaffAction(recipe[operation], body, controller.signal);
+        if (!npIsShopCheckState(data)) throw new Error("Invalid check state");
         if (controller.signal.aborted) return;
-        if (result.data.siteId !== siteId) {
+        if (data.siteId !== siteId) {
           setState(null);
           setError("The selected store changed. Reopen the recipe from Agent Studio.");
           return;
         }
-        setState(result.data);
+        setState(data);
         setNotice(
           operation === "configure"
             ? "Shop check settings saved."
@@ -337,7 +352,7 @@ export function AgentShopOperationsView({ siteId }: { siteId: string }) {
           {error}
         </p>
       ) : null}
-      {state ? (
+      {state?.siteId === siteId ? (
         <fieldset disabled={pending !== null} className="min-w-0 space-y-5">
           <div className="flex flex-wrap items-center gap-3">
             <span className="text-sm">
@@ -358,7 +373,11 @@ export function AgentShopOperationsView({ siteId }: { siteId: string }) {
             </Button>
           </div>
           {state.report ? (
-            <ShopCheckResults report={state.report} />
+            <ShopCheckResults
+              key={`${siteId}:${state.report.sequence}`}
+              report={state.report}
+              notificationRetrySiteId={notificationRetryAvailable ? siteId : undefined}
+            />
           ) : (
             <p className="text-sm">No check has been recorded yet.</p>
           )}

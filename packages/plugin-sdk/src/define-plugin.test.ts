@@ -48,6 +48,42 @@ describe("definePlugin — capability derivation", () => {
     );
   });
 
+  it("checks registered Studio follow-ups as actions and rejects invalid lists", () => {
+    const recipe = {
+      id: "checks",
+      readActionId: "read",
+      configureActionId: "configure",
+      runActionId: "run",
+    };
+    const admin = (followUpActionIds: string[]) => ({
+      studioRecipes: [{ ...recipe, followUpActionIds }],
+    });
+    const action = { kind: "action" as const, handler: () => Promise.resolve({ ok: true }) };
+    const actions = { read: action, configure: action, run: action, review: action };
+    const define = (ids: string[]) =>
+      definePlugin({ manifest: baseManifest, admin: admin(ids), actions });
+    expect(define(["review"]).admin?.studioRecipes?.[0].followUpActionIds).toEqual(["review"]);
+    expect(() => define(["missing"])).toThrow(
+      /followUpActionIds.0 references missing action "missing"/u,
+    );
+    expect(() =>
+      definePlugin({
+        manifest: baseManifest,
+        admin: admin(["review"]),
+        actions: {
+          ...actions,
+          review: {
+            kind: "metric",
+            handler: () => Promise.resolve({ ok: true, data: { value: 1 } }),
+          },
+        },
+      }),
+    ).toThrow(/followUpActionIds.0 expects an action, but "review" is registered as metric/u);
+    expect(() => define(["review", "review"])).toThrow(/must be unique/u);
+    expect(() => define(["../review"])).toThrow();
+    expect(() => define(Array.from({ length: 17 }, (_, i) => "action" + i))).toThrow(/16/u);
+  });
+
   it("auto-adds api:route when routes are declared", () => {
     const plugin = definePlugin({
       manifest: { ...baseManifest },

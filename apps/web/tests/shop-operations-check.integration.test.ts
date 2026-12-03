@@ -9,9 +9,16 @@ import {
 import { loadPlugins, resetPlugins } from "@nexpress/core/bootstrap";
 import {
   npIsShopCheckState,
+  npIsShopNotificationRetryReview,
+  npShopNotificationRetryActions as recovery,
   npShopOperationsRecipe as recipe,
 } from "@nexpress/core/agent-contract";
-import { npAgentProviderCalls, npAgentRuns, npPluginStorage } from "@nexpress/core/db";
+import {
+  npAgentProviderCalls,
+  npAgentRuns,
+  npNotifications,
+  npPluginStorage,
+} from "@nexpress/core/db";
 import { npCreateEmptyRichTextContent } from "@nexpress/core/fields";
 import { shopCollections, shopPlugin } from "@nexpress/plugin-shop";
 import { and, eq, ne } from "drizzle-orm";
@@ -29,6 +36,7 @@ import {
   truncateAll,
   closeTestDb,
   skipIfNoTestDb,
+  seedActiveMember,
 } from "./harness.js";
 
 const staff = { kind: "staff", userId: randomUUID() } as const;
@@ -39,6 +47,32 @@ function action(id: string, payload?: unknown, site = "default") {
       throw new Error(result.error ?? "Invalid Shop check response");
     return result.data;
   });
+}
+
+function failedOrderEmail(subject: {
+  orderId: string;
+  id: string;
+  ownerSegment: string;
+  occurredAt: string;
+  purgeAt: string;
+}) {
+  return {
+    ...subject,
+    contract: "np.shop-order-notification.v1",
+    kind: "payment.succeeded",
+    orderRevision: 2,
+    status: "attention",
+    inboxStatus: "not-applicable",
+    emailStatus: "attention",
+    notificationId: null,
+    attempts: 5,
+    claimId: null,
+    claimedAt: null,
+    leaseExpiresAt: null,
+    nextAttemptAt: null,
+    lastErrorCode: "email-delivery-failed",
+    completedAt: null,
+  };
 }
 
 describe.skipIf(skipIfNoTestDb())("Shop operations recipe", () => {
@@ -88,27 +122,13 @@ describe.skipIf(skipIfNoTestDb())("Shop operations recipe", () => {
       receivedAt: null,
       purgeAt: expiresAt.toISOString(),
     };
-    const notification = {
-      contract: "np.shop-order-notification.v1",
-      id: eventId,
+    const notification = failedOrderEmail({
       orderId,
+      id: eventId,
       ownerSegment: storedReturn.ownerSegment,
-      kind: "payment.succeeded",
-      orderRevision: 2,
       occurredAt: createdAt,
-      status: "attention",
-      inboxStatus: "not-applicable",
-      emailStatus: "attention",
-      notificationId: null,
-      attempts: 5,
-      claimId: null,
-      claimedAt: null,
-      leaseExpiresAt: null,
-      nextAttemptAt: null,
-      lastErrorCode: "email-delivery-failed",
-      completedAt: null,
       purgeAt: expiresAt.toISOString(),
-    };
+    });
     await db.insert(npSites).values({ id: "other-shop", name: "Other Shop" });
     const otherId = randomUUID();
     for (const [siteId, id, stock] of [
@@ -376,5 +396,136 @@ describe.skipIf(skipIfNoTestDb())("Shop operations recipe", () => {
       expect(ongoing?.map((item) => item.key).sort()).toEqual(priorKeys);
       expect(ongoing?.every((item) => item.firstSeenAt === first?.checkedAt)).toBe(true);
     }
+  });
+
+  it("queues one reviewed notification and closes its finding only after the worker records a delivery", async () => {
+    const db = await getTestDb();
+    const { memberId } = await seedActiveMember({ handle: "retry-inbox" });
+    const siteId = "default";
+    const expiresAt = new Date(Date.now() + 86_400_000);
+    const selected = {
+      ...failedOrderEmail({
+        orderId: randomUUID(),
+        id: randomUUID(),
+        ownerSegment: "member:" + memberId,
+        occurredAt: new Date(Date.now() - 3_600_000).toISOString(),
+        purgeAt: expiresAt.toISOString(),
+      }),
+      inboxStatus: "attention",
+      emailStatus: "sent",
+      lastErrorCode: "delivery-failed",
+    };
+    const sibling = { ...selected, id: randomUUID(), kind: "order.created" };
+    const storageKey = (event: typeof selected) =>
+      `order-notification:${event.orderId}:${event.kind}`;
+    const checkKey = (event: typeof selected) =>
+      `notification:${event.orderId}:${event.kind}:${event.id}:inbox`;
+    await db.insert(npPluginStorage).values(
+      [selected, sibling].map((event) => ({
+        pluginId: "shop",
+        siteId,
+        key: storageKey(event),
+        value: event,
+        expiresAt,
+      })),
+    );
+    const eventRow = (event: typeof selected) =>
+      and(
+        eq(npPluginStorage.pluginId, "shop"),
+        eq(npPluginStorage.siteId, siteId),
+        eq(npPluginStorage.key, storageKey(event)),
+      );
+    const readRow = async (event: typeof selected) => {
+      const [row] = await db.select().from(npPluginStorage).where(eventRow(event));
+      return row;
+    };
+    const beforeSibling = await readRow(sibling);
+    const { settings } = await action(recipe.read);
+    const { revision } = await action(recipe.configure, {
+      siteId,
+      revision: 0,
+      settings: { ...settings, enabled: true },
+    });
+    const check = (sequence: number) => action(recipe.run, { siteId, revision, sequence });
+    const { report: first } = await check(0);
+    const target = { siteId, key: checkKey(selected) };
+    expect(first?.items.map((item) => item.key).sort()).toEqual(
+      [target.key, checkKey(sibling)].sort(),
+    );
+    const dispatch = (
+      id: string,
+      input: unknown,
+      caller: Parameters<typeof dispatchPluginAction>[3] = staff,
+    ) => withCurrentSite(siteId, () => dispatchPluginAction("shop", id, input, caller));
+    const review = async () => {
+      const result = await dispatch(recovery.review, target);
+      if (!result.ok || !npIsShopNotificationRetryReview(result.data))
+        throw new Error("Expected a valid retry review");
+      expect(result.data).toMatchObject({ ...target, channels: ["inbox"], attempts: 5 });
+      return { ...target, version: result.data.version };
+    };
+    const stale = await review();
+    // A later attention observation for the same event invalidates the first confirmation.
+    await db
+      .update(npPluginStorage)
+      .set({ value: { ...selected, lastErrorCode: "inbox-delivery-failed" } })
+      .where(eventRow(selected));
+    expect((await dispatch(recovery.retry, stale)).ok).toBe(false);
+    const current = await review();
+    await db.insert(npSites).values({ id: "other-shop", name: "Other Shop" });
+    expect(await dispatch(recovery.retry, { ...current, siteId: "other-shop" })).toMatchObject({
+      ok: false,
+    });
+    const plugin = { kind: "plugin", pluginId: "other" } as const;
+    expect(await dispatch(recovery.review, target, plugin)).toMatchObject({ ok: false });
+    expect(await dispatch(recovery.retry, current, plugin)).toMatchObject({ ok: false });
+    const confirmations = await Promise.all([
+      dispatch(recovery.retry, current),
+      dispatch(recovery.retry, current),
+    ]);
+    expect(confirmations.filter((result) => result.ok).map((result) => result.data)).toEqual([
+      { ...target, queued: true },
+    ]);
+    expect((await readRow(selected)).value).toMatchObject({
+      status: "pending",
+      inboxStatus: "pending",
+      emailStatus: "sent",
+      attempts: 0,
+    });
+    const { report: pending } = await check(1);
+    expect(pending?.items.find((item) => item.key === target.key)).toMatchObject({
+      status: "ongoing",
+      priority: "attention",
+    });
+    expect(await db.$count(npNotifications)).toBe(0);
+
+    await withCurrentSite(siteId, () =>
+      runPluginScheduledTask("shop", "process-order-notifications"),
+    );
+    const [receipt] = await db.select().from(npNotifications);
+    expect(receipt).toMatchObject({
+      siteId,
+      memberId,
+      payload: { eventId: selected.id, orderId: selected.orderId },
+    });
+    expect((await readRow(selected)).value).toMatchObject({
+      status: "completed",
+      inboxStatus: "sent",
+      emailStatus: "sent",
+      notificationId: receipt.id,
+    });
+    const { report: completed } = await check(2);
+    expect(completed?.items).toHaveLength(2);
+    expect(completed?.items.find((item) => item.key === target.key)).toMatchObject({
+      status: "resolved",
+      firstSeenAt: first?.checkedAt,
+    });
+    expect(completed?.items.find((item) => item.key === checkKey(sibling))).toMatchObject({
+      status: "ongoing",
+      priority: "urgent",
+    });
+    expect((await dispatch(recovery.retry, current)).ok).toBe(false);
+    expect(await readRow(sibling)).toEqual(beforeSibling);
+    expect(await db.$count(npNotifications)).toBe(1);
   });
 });

@@ -303,6 +303,14 @@ export const npAdminExtensionSchema = z.object({
         readActionId: studioRecipeId,
         configureActionId: studioRecipeId,
         runActionId: studioRecipeId,
+        followUpActionIds: z
+          .array(studioRecipeId)
+          .max(16)
+          .refine(
+            (ids) => new Set(ids).size === ids.length,
+            "Studio follow-up action ids must be unique.",
+          )
+          .optional(),
       }),
     )
     .refine(

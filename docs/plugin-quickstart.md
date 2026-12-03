@@ -346,6 +346,15 @@ the same diff that adds `configSchema`. Other admin extensions
 (widgets, actions, tables, dashboardWidgets, collectionTabs)
 keep working independently.
 
+### Studio recipe follow-up actions
+
+If your Studio recipe has a staff-operated follow-up, list its registered action IDs
+in `admin.studioRecipes[].followUpActionIds`. The field is optional and accepts up to
+16 distinct IDs. Doctor checks that each reference resolves to an `action`.
+Shop uses this for the review and confirmation steps of an order notification retry.
+Its scheduled check only reads the outbox. The two follow-up handlers separately
+require a direct staff invocation.
+
 ## Step 3 — Wire it into the app
 
 Run the registration command from the project root:

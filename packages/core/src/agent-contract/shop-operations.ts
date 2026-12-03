@@ -1,3 +1,4 @@
+import { npAuthUuidPattern } from "../auth-contract/contract.js";
 import { npIsCanonicalSiteId } from "../sites/id-contract.js";
 
 /** A deterministic, Shop-owned Studio recipe. No provider connection or Gateway scope is required. */
@@ -13,6 +14,77 @@ export const npShopOperationsRecipe = {
   /** Additional places admit only urgent discoveries. All admitted items retain follow-up. */
   maxTrackedItemsPerSource: 48,
 } as const;
+
+/** Staff recovery uses the Shop outbox separately from read-only checks. */
+export const npShopNotificationRetryActions = {
+  review: "reviewOrderNotificationRetry",
+  retry: "retryOrderNotification",
+} as const;
+
+type NotificationChannel = "inbox" | "email";
+const notificationUuid = new RegExp(npAuthUuidPattern, "u");
+
+export interface NpShopNotificationRetryReview {
+  siteId: string;
+  key: string;
+  version: string;
+  channels: NotificationChannel[];
+  attempts: number;
+}
+
+export function npParseShopNotificationCheckKey(key: unknown): {
+  orderId: string;
+  kind: string;
+  eventId: string;
+  channel: NotificationChannel;
+} | null {
+  if (typeof key !== "string" || key.length > 200) return null;
+  const [prefix, orderId, kind, eventId, channel, extra] = key.split(":");
+  if (
+    prefix !== "notification" ||
+    extra !== undefined ||
+    !orderId ||
+    !notificationUuid.test(orderId) ||
+    !eventId ||
+    !notificationUuid.test(eventId) ||
+    !kind ||
+    !/^[a-z][a-z-]*\.[a-z][a-z-]*$/u.test(kind) ||
+    (channel !== "inbox" && channel !== "email")
+  )
+    return null;
+  return { orderId, kind, eventId, channel };
+}
+
+export function npIsShopNotificationRetryReview(
+  value: unknown,
+): value is NpShopNotificationRetryReview {
+  if (!record(value, ["siteId", "key", "version", "channels", "attempts"])) return false;
+  const target = npParseShopNotificationCheckKey(value.key);
+  return (
+    target !== null &&
+    npIsCanonicalSiteId(value.siteId) &&
+    typeof value.version === "string" &&
+    /^[0-9a-f]{64}$/u.test(value.version) &&
+    integer(value.attempts, 0) &&
+    Array.isArray(value.channels) &&
+    value.channels.length >= 1 &&
+    value.channels.length <= 2 &&
+    value.channels.every((channel) => channel === "inbox" || channel === "email") &&
+    new Set(value.channels).size === value.channels.length &&
+    value.channels.includes(target.channel)
+  );
+}
+
+export function npIsShopNotificationRetryQueued(
+  value: unknown,
+): value is { siteId: string; key: string; queued: true } {
+  return (
+    record(value, ["siteId", "key", "queued"]) &&
+    npIsCanonicalSiteId(value.siteId) &&
+    npParseShopNotificationCheckKey(value.key) !== null &&
+    value.queued === true
+  );
+}
 
 export type NpShopCheckSource = (typeof npShopOperationsRecipe.sources)[number];
 export type NpShopCheckCoverage = "complete" | "partial" | "unavailable";
