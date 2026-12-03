@@ -1,4 +1,4 @@
-import { npShopOperationsRecipe } from "@nexpress/core/agent-contract";
+import { npIsShopCheckState, npShopOperationsRecipe } from "@nexpress/core/agent-contract";
 import { describe, expect, it } from "vitest";
 import {
   composeShopCheckReport,
@@ -57,5 +57,79 @@ describe("shop check handoff", () => {
     expect(next.items[0]).toMatchObject({ key: "urgent", status: "new" });
     expect(next.items.filter((item) => item.status === "unconfirmed")).toHaveLength(cap - 1);
     expect(next.items.find((item) => item.key === "r0")?.status).toBe("resolved");
+  });
+
+  it("keeps ordinary work and admits urgent discoveries until the reserve is full", () => {
+    const { maxItemsPerSource, maxTrackedItemsPerSource } = npShopOperationsRecipe;
+    const regular = Array.from({ length: maxItemsPerSource + 1 }, (_, i) => open("regular-" + i));
+    const reserve = maxTrackedItemsPerSource - maxItemsPerSource;
+    const urgent = Array.from({ length: reserve + 2 }, (_, i) => ({
+      ...open("urgent-" + i),
+      priority: "urgent" as const,
+    }));
+    const first = composeShopCheckReport(
+      null,
+      sources({ coverage: "complete", facts: regular }),
+      new Date("2026-02-01"),
+    );
+    expect(first.items).toHaveLength(maxItemsPerSource);
+    expect(first.untrackedUrgent).toBeUndefined();
+    const second = composeShopCheckReport(
+      first,
+      sources({ coverage: "complete", facts: [...regular, ...urgent] }),
+      new Date("2026-02-02"),
+    );
+    expect(second.items).toHaveLength(maxTrackedItemsPerSource);
+    expect(second.items.slice(0, reserve).map((item) => item.key)).toEqual(
+      urgent.slice(0, reserve).map((item) => item.key),
+    );
+    expect(second.untrackedUrgent).toEqual({ returns: 2 });
+    expect(second.coverage.returns).toBe("partial");
+    const state = {
+      siteId: "default",
+      revision: 1,
+      settings: {
+        enabled: true,
+        intervalMinutes: 60,
+        returnReviewHours: 24,
+        returnReceiptHours: 168,
+      },
+    };
+    expect(npIsShopCheckState({ ...state, report: first })).toBe(true);
+    expect(npIsShopCheckState({ ...state, report: second })).toBe(true);
+    expect(
+      npIsShopCheckState({ ...state, report: { ...first, untrackedUrgent: { returns: 1 } } }),
+    ).toBe(false);
+    expect(
+      npIsShopCheckState({ ...state, report: { ...second, untrackedUrgent: { returns: -1 } } }),
+    ).toBe(false);
+
+    // A lower priority or a missing read preserves a carried identity. Only a recorded
+    // closure frees its place for another urgent item.
+    const third = composeShopCheckReport(
+      second,
+      sources({
+        coverage: "partial",
+        facts: [
+          ...regular,
+          { ...urgent[0], outcome: "resolved" },
+          open(urgent[1].key),
+          ...urgent.slice(3),
+        ],
+      }),
+      new Date("2026-02-03"),
+    );
+    expect(third.items[0]).toMatchObject({ key: urgent[reserve].key, status: "new" });
+    expect(third.items.find((item) => item.key === urgent[0].key)?.status).toBe("resolved");
+    expect(third.items.find((item) => item.key === urgent[1].key)).toMatchObject({
+      status: "ongoing",
+      priority: "watch",
+    });
+    expect(third.items.find((item) => item.key === urgent[2].key)).toMatchObject({
+      status: "unconfirmed",
+      observedAt: second.checkedAt,
+    });
+    expect(third.untrackedUrgent).toEqual({ returns: 1 });
+    expect(npIsShopCheckState({ ...state, report: third })).toBe(true);
   });
 });

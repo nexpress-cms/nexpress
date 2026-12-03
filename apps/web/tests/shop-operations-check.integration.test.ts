@@ -15,7 +15,7 @@ import { npAgentProviderCalls, npAgentRuns, npPluginStorage } from "@nexpress/co
 import { npCreateEmptyRichTextContent } from "@nexpress/core/fields";
 import { shopCollections, shopPlugin } from "@nexpress/plugin-shop";
 import { and, eq, ne } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   shopProductsTable,
   shopProductsVariantsTable,
@@ -44,7 +44,6 @@ function action(id: string, payload?: unknown, site = "default") {
 describe.skipIf(skipIfNoTestDb())("Shop operations recipe", () => {
   beforeAll(async () => {
     await ensureMigrated();
-    await truncateAll();
     registerTestCollections();
     registerCollection("shop-products", shopProductsTable, shopCollections[1], {
       childTables: { gallery: shopProductsGalleryTable, variants: shopProductsVariantsTable },
@@ -53,6 +52,7 @@ describe.skipIf(skipIfNoTestDb())("Shop operations recipe", () => {
     resetPlugins();
     await loadPlugins([shopPlugin]);
   });
+  beforeEach(truncateAll);
   afterAll(async () => {
     resetPlugins();
     await closeTestDb();
@@ -305,5 +305,76 @@ describe.skipIf(skipIfNoTestDb())("Shop operations recipe", () => {
         .from(npPluginStorage)
         .where(and(eq(npPluginStorage.pluginId, "shop"), eq(npPluginStorage.siteId, "other-shop"))),
     ).toHaveLength(0);
+  });
+
+  it("tracks a new stockout through restock while all ordinary inventory slots stay occupied", async () => {
+    const db = await getTestDb();
+    const product = (sku: string, stockQuantity: number) => ({
+      id: randomUUID(),
+      sku,
+      name: sku,
+      slug: sku.toLowerCase(),
+      description: npCreateEmptyRichTextContent(),
+      status: "published" as const,
+      visibility: "public" as const,
+      publishedAt: new Date(),
+      available: true,
+      trackInventory: true,
+      stockQuantity,
+      inventoryState: stockQuantity > 3 ? "in-stock" : "low-stock",
+      lowStockThreshold: 3,
+    });
+    const lowStock = Array.from({ length: recipe.maxItemsPerSource }, (_, i) =>
+      product(`LOW-${i}`, 2),
+    );
+    const mug = product("MUG", 20);
+    await db.insert(shopProductsTable).values([...lowStock, mug]);
+    const initial = await action(recipe.read);
+    const { siteId, revision } = await action(recipe.configure, {
+      siteId: initial.siteId,
+      revision: initial.revision,
+      settings: { ...initial.settings, enabled: true },
+    });
+    const check = (sequence: number) => action(recipe.run, { siteId, revision, sequence });
+    const { report: first } = await check(0);
+    const priorKeys = lowStock.map((row) => "product:" + row.id).sort();
+    expect(first?.items.map((item) => item.key).sort()).toEqual(priorKeys);
+
+    await db.insert(shopProductsVariantsTable).values([
+      { parentId: mug.id, order: 0, name: "Red", sku: "MUG-RED", stockQuantity: 20 },
+      { parentId: mug.id, order: 1, name: "Blue", sku: "MUG-BLUE", stockQuantity: 0 },
+    ]);
+    const stockoutKey = `product:${mug.id}:MUG-BLUE`;
+    const { report: second } = await check(1);
+    expect(second?.items[0]).toMatchObject({
+      key: stockoutKey,
+      status: "new",
+      priority: "urgent",
+      evidence: expect.stringContaining("0 units on hand"),
+      href: `/admin/collections/shop-products/${mug.id}`,
+    });
+    await db
+      .update(shopProductsVariantsTable)
+      .set({ stockQuantity: 8 })
+      .where(
+        and(
+          eq(shopProductsVariantsTable.parentId, mug.id),
+          eq(shopProductsVariantsTable.sku, "MUG-BLUE"),
+        ),
+      );
+    await check(2);
+    const { report: third } = await action(recipe.read);
+    expect(third?.sequence).toBe(3);
+    expect(third?.items.find((item) => item.key === stockoutKey)).toMatchObject({
+      status: "resolved",
+      firstSeenAt: second?.checkedAt,
+      evidence: expect.stringContaining("8 units on hand"),
+    });
+    for (const report of [second, third]) {
+      expect(report?.items).toHaveLength(priorKeys.length + 1);
+      const ongoing = report?.items.filter((item) => item.status === "ongoing");
+      expect(ongoing?.map((item) => item.key).sort()).toEqual(priorKeys);
+      expect(ongoing?.every((item) => item.firstSeenAt === first?.checkedAt)).toBe(true);
+    }
   });
 });

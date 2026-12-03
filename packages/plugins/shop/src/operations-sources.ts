@@ -8,7 +8,19 @@ import { getCollectionRegistration } from "@nexpress/core/collections";
 import { getDb, npPluginStorage } from "@nexpress/core/db";
 import { requireSiteId } from "@nexpress/core/sites";
 import type { NpContentItem, NpPluginContext } from "@nexpress/plugin-sdk";
-import { and, asc, eq, getTableColumns, gt, inArray, like, or, sql, type SQL } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  getTableColumns,
+  gt,
+  inArray,
+  like,
+  notInArray,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
 import type { ShopCheckFact, ShopCheckSources } from "./operations-report.js";
@@ -27,7 +39,8 @@ import {
   type NpShopRuntime,
 } from "./runtime.js";
 
-const limit = npShopOperationsRecipe.maxItemsPerSource;
+// Hydrate one extra candidate to distinguish a confirmed urgent omission from an incomplete scan.
+const discoveryLimit = npShopOperationsRecipe.maxTrackedItemsPerSource + 1;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 type Source = ShopCheckSources[NpShopCheckSource];
 
@@ -63,7 +76,7 @@ function collectFacts<T>(
 }
 
 /** Discover the most constrained products, including options hidden by a healthy product total. */
-async function inventoryCandidates(collection: string, siteId: string) {
+async function inventoryCandidates(collection: string, siteId: string, carriedIds: Set<string>) {
   const registration = getCollectionRegistration(collection);
   const products = registration.table as PgTable;
   const variants = registration.childTables?.variants as PgTable | undefined;
@@ -78,6 +91,7 @@ async function inventoryCandidates(collection: string, siteId: string) {
     .where(
       and(
         eq(product.siteId, siteId),
+        notInArray(product.id, [...carriedIds]),
         eq(product.status, "published"),
         eq(product.visibility, "public"),
         eq(product.trackInventory, true),
@@ -85,7 +99,7 @@ async function inventoryCandidates(collection: string, siteId: string) {
       ),
     )
     .orderBy(asc(minimum), asc(product.id))
-    .limit(limit + 1);
+    .limit(discoveryLimit + 1);
 }
 
 export function inventoryFacts(
@@ -184,12 +198,13 @@ async function readInventory(
   ctx: Pick<NpPluginContext, "content">,
   carried: Set<string>,
 ): Promise<Source> {
-  const candidates = await inventoryCandidates(collection, siteId);
-  const ids = new Set(candidates.slice(0, limit).map((row) => row.id));
+  const ids = new Set<string>();
   for (const key of carried) {
     const [prefix, productId] = key.split(":");
     if (prefix === "product" && productId && uuid.test(productId)) ids.add(productId);
   }
+  const candidates = await inventoryCandidates(collection, siteId, ids);
+  for (const row of candidates.slice(0, discoveryLimit)) ids.add(row.id);
   const rows = ids.size
     ? (
         await ctx.content.find(collection, {
@@ -208,7 +223,7 @@ async function readInventory(
   return collectFacts(
     readable,
     carried,
-    candidates.length > limit || byId.size !== ids.size,
+    candidates.length > discoveryLimit || byId.size !== ids.size,
     (row) => inventoryFacts(row, collection, carried),
   );
 }
@@ -246,7 +261,7 @@ async function collectStored(
 ): Promise<Source> {
   const keys = exactStorageKeys(source, carried);
   const exact = inArray(npPluginStorage.key, keys);
-  const bound = limit + keys.length;
+  const bound = discoveryLimit + keys.length;
   // Read carried identities and the next highest-priority candidates in one database snapshot.
   // Prior identities sort first even after they leave the active discovery filter.
   const rows = await getDb()

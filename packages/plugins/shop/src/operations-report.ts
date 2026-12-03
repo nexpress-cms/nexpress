@@ -23,6 +23,7 @@ const priorityRank = { urgent: 0, attention: 1, watch: 2 } as const;
 function compareItems(a: NpShopCheckItem, b: NpShopCheckItem): number {
   return (
     priorityRank[a.priority] - priorityRank[b.priority] ||
+    (a.priority === "urgent" ? Number(b.status === "new") - Number(a.status === "new") : 0) ||
     a.firstSeenAt.localeCompare(b.firstSeenAt)
   );
 }
@@ -49,13 +50,13 @@ export function composeShopCheckReport(
     const facts = new Map(result.facts.map((fact) => [fact.key, fact]));
     const previousItems =
       previous?.items.filter((item) => item.source === source && isActive(item)) ?? [];
-    let activeCount = 0;
+    const carried: NpShopCheckItem[] = [];
     for (const item of previousItems) {
       const fact = result.coverage === "unavailable" ? undefined : facts.get(item.key);
       facts.delete(item.key);
       if (fact) {
         const { outcome, ...observation } = fact;
-        report.items.push({
+        carried.push({
           ...observation,
           evidence:
             source === "inventory" &&
@@ -69,14 +70,13 @@ export function composeShopCheckReport(
           firstSeenAt: item.firstSeenAt,
           observedAt: checkedAt,
         });
-        if (outcome === "open") activeCount++;
       } else {
         // A missing row has no terminal evidence. Keep the last successful read and its date.
-        report.items.push({ ...item, status: "unconfirmed" });
+        carried.push({ ...item, status: "unconfirmed" });
         if (report.coverage[source] === "complete") report.coverage[source] = "partial";
-        activeCount++;
       }
     }
+    report.items.push(...carried);
     if (result.coverage === "unavailable") continue;
     const discovered: NpShopCheckItem[] = [];
     for (const { outcome, ...fact } of facts.values()) {
@@ -89,9 +89,25 @@ export function composeShopCheckReport(
           observedAt: checkedAt,
         });
     }
-    const capacity = npShopOperationsRecipe.maxItemsPerSource - activeCount;
-    if (discovered.length > capacity) report.coverage[source] = "partial";
-    report.items.push(...discovered.sort(compareItems).slice(0, capacity));
+    const active = carried.filter(isActive);
+    let places = npShopOperationsRecipe.maxTrackedItemsPerSource - active.length;
+    let regularPlaces =
+      npShopOperationsRecipe.maxItemsPerSource -
+      active.filter((item) => item.priority !== "urgent").length;
+    for (const item of discovered.sort(compareItems)) {
+      const urgent = item.priority === "urgent";
+      if (places <= 0 || (!urgent && regularPlaces <= 0)) {
+        report.coverage[source] = "partial";
+        if (urgent) {
+          const counts = (report.untrackedUrgent ??= {});
+          counts[source] = (counts[source] ?? 0) + 1;
+        }
+        continue;
+      }
+      report.items.push(item);
+      places--;
+      if (!urgent) regularPlaces--;
+    }
   }
   return { ...report, items: report.items.sort(compareItems) };
 }

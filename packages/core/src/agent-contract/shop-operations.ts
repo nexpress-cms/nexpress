@@ -10,6 +10,8 @@ export const npShopOperationsRecipe = {
   sources: ["inventory", "returns", "notifications"],
   intervals: [15, 60, 240, 1440],
   maxItemsPerSource: 40,
+  /** Additional places admit only urgent discoveries. All admitted items retain follow-up. */
+  maxTrackedItemsPerSource: 48,
 } as const;
 
 export type NpShopCheckSource = (typeof npShopOperationsRecipe.sources)[number];
@@ -41,6 +43,8 @@ export interface NpShopCheckReport {
   checkedAt: string;
   coverage: Record<NpShopCheckSource, NpShopCheckCoverage>;
   items: NpShopCheckItem[];
+  /** Observed urgent items beyond tracking capacity. Bounded reads can miss more. */
+  untrackedUrgent?: Partial<Record<NpShopCheckSource, number>>;
 }
 
 export interface NpShopCheckState {
@@ -50,12 +54,16 @@ export interface NpShopCheckState {
   report: NpShopCheckReport | null;
 }
 
-function record(value: unknown, keys: string[]): value is Record<string, unknown> {
+function record(
+  value: unknown,
+  keys: string[],
+  optional: string[] = [],
+): value is Record<string, unknown> {
   return (
     value !== null &&
     typeof value === "object" &&
     !Array.isArray(value) &&
-    Object.keys(value).length === keys.length &&
+    Object.keys(value).every((key) => keys.includes(key) || optional.includes(key)) &&
     keys.every((key) => Object.hasOwn(value, key))
   );
 }
@@ -137,7 +145,7 @@ export function npIsShopCheckState(value: unknown): value is NpShopCheckState {
   const report = value.report;
   if (report === null) return true;
   if (
-    !record(report, ["sequence", "checkedAt", "coverage", "items"]) ||
+    !record(report, ["sequence", "checkedAt", "coverage", "items"], ["untrackedUrgent"]) ||
     !integer(report.sequence, 1) ||
     !timestamp(report.checkedAt) ||
     !record(report.coverage, [...npShopOperationsRecipe.sources]) ||
@@ -145,7 +153,8 @@ export function npIsShopCheckState(value: unknown): value is NpShopCheckState {
       (level) => level === "complete" || level === "partial" || level === "unavailable",
     ) ||
     !Array.isArray(report.items) ||
-    report.items.length > 6 * npShopOperationsRecipe.maxItemsPerSource
+    report.items.length >
+      2 * npShopOperationsRecipe.sources.length * npShopOperationsRecipe.maxTrackedItemsPerSource
   )
     return false;
   const keys = new Set<string>();
@@ -157,9 +166,25 @@ export function npIsShopCheckState(value: unknown): value is NpShopCheckState {
       item.source +
       (item.status === "resolved" || item.status === "retired" ? ":closed" : ":active");
     const count = (counts.get(group) ?? 0) + 1;
-    if (keys.has(key) || count > npShopOperationsRecipe.maxItemsPerSource) return false;
+    if (keys.has(key) || count > npShopOperationsRecipe.maxTrackedItemsPerSource) return false;
     keys.add(key);
     counts.set(group, count);
+  }
+  if (Object.hasOwn(report, "untrackedUrgent")) {
+    const remaining = report.untrackedUrgent;
+    if (
+      !record(remaining, [], [...npShopOperationsRecipe.sources]) ||
+      !Object.keys(remaining).length
+    )
+      return false;
+    for (const [source, count] of Object.entries(remaining)) {
+      if (
+        !integer(count, 1) ||
+        report.coverage[source] !== "partial" ||
+        counts.get(source + ":active") !== npShopOperationsRecipe.maxTrackedItemsPerSource
+      )
+        return false;
+    }
   }
   return true;
 }
