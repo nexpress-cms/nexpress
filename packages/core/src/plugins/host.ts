@@ -155,6 +155,8 @@ export interface PluginAdminExtension {
     readActionId: string;
     configureActionId: string;
     runActionId: string;
+    /** Additional staff actions used when reviewing an individual recipe result. */
+    followUpActionIds?: string[];
   }>;
   settings?: {
     title?: string;

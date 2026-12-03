@@ -85,3 +85,34 @@ it("shows the urgent stockout before continuing work and reports observed overfl
   expect(html.match(/Tracking is full/g)).toHaveLength(1);
   expect(html).toMatch(/Needs action.*MUG.*0 units on hand.*PLATE/s);
 });
+
+it("offers a separate live review only for a current urgent notification when staff recovery is installed", () => {
+  const order = "12345678-1234-4123-8123-123456789abc";
+  const event = "12345678-1234-4123-8123-123456789abd";
+  const checkedAt = "2026-12-03T08:00:00.000Z";
+  const item: NpShopCheckReport["items"][number] = {
+    key: `notification:${order}:payment.succeeded:${event}:email`,
+    source: "notifications",
+    label: "Order email",
+    status: "ongoing",
+    priority: "urgent",
+    evidence: "Email needs attention.",
+    nextAction: "Review delivery.",
+    href: "/admin/plugins/shop#shop-order-notifications",
+    firstSeenAt: checkedAt,
+    observedAt: checkedAt,
+  };
+  const report: NpShopCheckReport = {
+    sequence: 3,
+    checkedAt,
+    coverage: { inventory: "complete", returns: "complete", notifications: "partial" },
+    items: [item, { ...item, key: item.key.replace(":email", ":inbox"), status: "unconfirmed" }],
+  };
+  const html = renderToStaticMarkup(
+    <ShopCheckResults notificationRetrySiteId="default" report={report} />,
+  );
+  expect(html.match(/aria-haspopup="dialog"/g)).toHaveLength(1);
+  expect(html).toContain(`Review retry for payment.succeeded on order ${order}, email`);
+  expect(html).not.toContain("Queue retry");
+  expect(renderToStaticMarkup(<ShopCheckResults report={report} />)).not.toContain("Review retry");
+});

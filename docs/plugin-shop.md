@@ -68,7 +68,7 @@ with checks disabled. The recipe reads Shop records directly and needs no model 
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Inventory           | Stock on hand and the configured threshold for a public, tracked product or an enabled option. Zero stock is urgent.                                    | The same product or SKU is checked again. A restock still below the threshold stays open. An explicit withdrawal from sale or tracking closes that watch as no longer applicable.   |
 | Returns             | A request waiting for review or an approved return waiting for warehouse receipt, with elapsed time and the store's target. An overdue stage is urgent. | Approval closes review and opens receipt tracking. Receipt, rejection and cancellation use the recorded return decision. Physical receipt and payment refunds have separate owners. |
-| Order notifications | Order event, channel, recorded attempts, retry status and whether staff need to intervene.                                                              | A retry remains open until the channel records a send or an explicit suppression. The recipe only recommends checking the delivery.                                                 |
+| Order notifications | Order event, channel, recorded attempts, retry status and whether staff need to intervene.                                                              | A retry remains open until the channel records a send or an explicit suppression. Staff can review one failed event and queue its failed channels for the delivery worker.          |
 
 Each signal has 40 tracking places and up to 8 additional places for newly observed urgent
 items. For example, if 40 low-stock items stay open and another SKU sells out, the new
@@ -83,6 +83,14 @@ have more items. If a tracked record disappears, expires or cannot be read,
 The report contains operational identifiers and bounded evidence.
 Reading a report or checking again never sends a message, changes stock, decides a return
 or issues a refund.
+
+For an order notification marked **Urgent**, review the current event from its report item.
+Confirm the order, event and affected channels. If email is listed, check the prior delivery
+because a provider can accept a message before the worker records the send. Confirming
+returns the failed channels of that single event to the existing delivery worker. Channels
+with a recorded send keep their outcome. The next check keeps a queued delivery open and
+shows it as resolved once Shop records the send. If the event changes after review,
+open a fresh review before requesting another retry.
 
 ## Product contract
 
@@ -908,8 +916,10 @@ offers bounded reconcile and explicit retry actions. The email adapter has no
 provider receipt/idempotency field, so processing is at-least-once: a worker
 crash after provider acceptance but before the local completion write can
 duplicate an email. Each message includes the stable event UUID for support
-reconciliation and uses the validated `SITE_URL` origin when configured;
-Admin warns about possible duplication before retrying an attention event.
+reconciliation and uses the validated `SITE_URL` origin when configured.
+The Shop admin batch retry covers up to 100 attention events in the selected store.
+In Agent Studio, staff confirm one event at a time. Both flows warn staff about
+possible duplicate delivery when retrying email.
 Commercial purge deletes timeline, outbox, and private rows.
 
 Owner responses are `private, no-store`. Owner history can include private
