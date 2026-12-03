@@ -70,11 +70,17 @@ with checks disabled. The recipe reads Shop records directly and needs no model 
 | Returns             | A request waiting for review or an approved return waiting for warehouse receipt, with elapsed time and the store's target. An overdue stage is urgent. | Approval closes review and opens receipt tracking. Receipt, rejection and cancellation use the recorded return decision. Physical receipt and payment refunds have separate owners. |
 | Order notifications | Order event, channel, recorded attempts, retry status and whether staff need to intervene.                                                              | A retry remains open until the channel records a send or an explicit suppression. The recipe only recommends checking the delivery.                                                 |
 
-Each report carries up to 40 open items per signal into the next check. New items use the
-remaining places in priority order. A **Partial** source can have additional items.
-If a record disappears, expires or cannot be read, **Needs confirmation** preserves its
-last observation and timestamp. **Closed since the last check** shows verified outcomes
-for one handoff. The report contains operational identifiers and bounded evidence.
+Each signal has 40 tracking places and up to 8 additional places for newly observed urgent
+items. For example, if 40 low-stock items stay open and another SKU sells out, the new
+stockout appears at the top of **Needs action** with its quantity and threshold. The check
+keeps following that SKU even if a partial restock lowers its urgency. Once stock rises
+above the threshold, **Closed since the last check** shows the recovery for one check.
+
+If tracking fills up, the coverage summary shows how many additional urgent items the check
+observed for each affected signal. This is a lower bound because a **Partial** source can
+have more items. If a tracked record disappears, expires or cannot be read,
+**Needs confirmation** preserves its last observation and timestamp.
+The report contains operational identifiers and bounded evidence.
 Reading a report or checking again never sends a message, changes stock, decides a return
 or issues a refund.
 

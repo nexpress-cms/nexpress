@@ -152,12 +152,23 @@ export function ShopCheckResults({ report }: { report: NpShopCheckReport }) {
         Checked <CheckTime value={report.checkedAt} />
       </p>
       <dl className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
-        {recipe.sources.map((source) => (
-          <div key={source} className="flex gap-1">
-            <dt className="font-medium">{sourceNames[source]}</dt>
-            <dd>{coverageNames[report.coverage[source]]}</dd>
-          </div>
-        ))}
+        {recipe.sources.map((source) => {
+          const count = report.untrackedUrgent?.[source];
+          return (
+            <div key={source} className="flex gap-1">
+              <dt className="font-medium">{sourceNames[source]}</dt>
+              <dd>
+                {coverageNames[report.coverage[source]]}
+                {count !== undefined && (
+                  <p className="font-medium">
+                    Tracking is full. The check found at least {count} more urgent{" "}
+                    {count === 1 ? "item" : "items"}.
+                  </p>
+                )}
+              </dd>
+            </div>
+          );
+        })}
       </dl>
       {!complete ? (
         <p className="text-sm text-muted-foreground">
