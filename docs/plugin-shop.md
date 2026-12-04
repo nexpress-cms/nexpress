@@ -96,9 +96,16 @@ requested quantities from the original order against the shipment. Once every re
 unit has arrived, confirm receipt. Shop records the receipt once and reports whether it
 restored the tracked units, the return had no tracked units, or stock needs manual
 reconciliation. In the last case, the next check closes the receipt and lists inventory
-reconciliation as a separate urgent item. Follow its link to Shop returns to compare the
-record with catalog stock. Checks keep showing this item while the retained return records
-`manual-required`. Physical receipt leaves payment and refund decisions to their existing workflow.
+reconciliation as a separate urgent item.
+
+After staff reconcile the returned units with catalog stock, open the urgent inventory
+item. Enter the quantity accounted for on each tracked order line and a short reason
+describing how you resolved the discrepancy. Keep customer details out of the reason.
+Each quantity must match the received quantity on that line. Recording completion saves a
+staff record for this return and leaves stock quantities and the original receipt intact.
+The next check shows the item under **Closed since the last check** for one check. Only
+the completion time appears in the report. Staff can see the recorded details in Shop
+returns while the return is retained.
 
 For an order notification marked **Urgent**, review the current event from its report item.
 Confirm the order, event and affected channels. If email is listed, check the prior delivery

@@ -2,6 +2,11 @@ import {
   npIsShopCheckSettings,
   npIsShopCheckState,
   npParseShopReturnReceiptKey,
+  npParseShopReturnInventoryKey,
+  npShopReturnInventoryActions,
+  npIsShopReturnInventoryEvidence,
+  type NpShopReturnInventoryReview,
+  type NpShopReturnInventoryResult,
   npParseShopReturnReviewKey,
   npShopOperationsRecipe,
   npShopReturnReceiptActions,
@@ -25,6 +30,8 @@ import { NP_SHOP_PLUGIN_ID } from "./order-draft-service.js";
 import {
   npApproveShopReturn,
   npReadShopReturnForReceipt,
+  npReadShopReturnForInventory,
+  npCompleteShopReturnInventory,
   npReadShopReturnForReview,
   npReceiveShopReturn,
   npRejectShopReturn,
@@ -329,6 +336,36 @@ async function receiveReturn(
   return { siteId: target.siteId, key: target.key, revision, status, inventoryOutcome };
 }
 
+async function reviewReturnInventory(input: unknown): Promise<NpShopReturnInventoryReview> {
+  if (!hasKeys(input, ["siteId", "key"])) throw new NpValidationError(invalidMessage, []);
+  const target = returnTarget(input, npParseShopReturnInventoryKey);
+  const review = await npReadShopReturnForInventory(target.orderId, target);
+  return { siteId: target.siteId, key: target.key, ...review };
+}
+
+async function completeReturnInventory(
+  input: unknown,
+  staffUserId: string,
+): Promise<NpShopReturnInventoryResult> {
+  if (
+    !hasKeys(input, ["siteId", "key", "revision", "lines", "reason"]) ||
+    !counter(input.revision) ||
+    input.revision < 1
+  )
+    throw new NpValidationError(invalidMessage, []);
+  const target = returnTarget(input, npParseShopReturnInventoryKey);
+  const evidence = { lines: input.lines, reason: input.reason };
+  if (!npIsShopReturnInventoryEvidence(evidence)) throw new NpValidationError(invalidMessage, []);
+  const result = await npCompleteShopReturnInventory(
+    target.orderId,
+    target,
+    input.revision,
+    evidence,
+    staffUserId,
+  );
+  return { siteId: target.siteId, key: target.key, ...result };
+}
+
 function staffAction<T>(
   run: (input: unknown, staffUserId: string, ctx: NpPluginContext) => Promise<T>,
 ) {
@@ -364,5 +401,7 @@ export function createShopCheckActions(runtime: NpShopRuntime) {
     [npShopReturnReceiptActions.receive]: staffAction((input, staffUserId) =>
       receiveReturn(runtime, input, staffUserId),
     ),
+    [npShopReturnInventoryActions.review]: staffAction(reviewReturnInventory),
+    [npShopReturnInventoryActions.complete]: staffAction(completeReturnInventory),
   };
 }

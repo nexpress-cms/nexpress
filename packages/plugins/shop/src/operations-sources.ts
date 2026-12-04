@@ -17,11 +17,12 @@ import {
   inArray,
   like,
   notInArray,
+  isNotNull,
   or,
   sql,
   type SQL,
 } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
+import { alias, type PgTable } from "drizzle-orm/pg-core";
 
 import type { ShopCheckFact, ShopCheckSources } from "./operations-report.js";
 import { NP_SHOP_PLUGIN_ID } from "./order-draft-service.js";
@@ -30,8 +31,15 @@ import {
   type NpShopOrderNotificationStorage,
 } from "./order-notification-contract.js";
 import { requireShopOrderNotificationAtKey } from "./order-notification-service.js";
-import { requireStoredReturnAtKey } from "./order-service.js";
+import {
+  requireReturnInventoryReconciliationForOrder,
+  requireStoredReturnAtKey,
+} from "./order-service.js";
 import type { NpShopStoredReturn } from "./return-contract.js";
+import {
+  hasShopReturnInventoryReconciliation,
+  npShopReturnInventoryReconciliationKeyPrefix,
+} from "./return-inventory-reconciliation.js";
 import {
   normalizeShopVariants,
   npShopCatalogLimits,
@@ -228,11 +236,11 @@ async function readInventory(
   );
 }
 
-interface StoredRow {
-  key: string;
-  value: unknown;
-  expiresAt: Date | null;
-}
+const storageFields = {
+  key: npPluginStorage.key,
+  value: npPluginStorage.value,
+  expiresAt: npPluginStorage.expiresAt,
+};
 
 function exactStorageKeys(source: "returns" | "notifications", carried: Set<string>) {
   const keys = new Set<string>();
@@ -250,38 +258,27 @@ function exactStorageKeys(source: "returns" | "notifications", carried: Set<stri
   return [...keys];
 }
 
-async function collectStored(
+function storedScan(
   siteId: string,
   now: Date,
   carried: Set<string>,
   source: "returns" | "notifications",
   discovery: SQL,
   ordering: SQL[],
-  project: (row: StoredRow) => ShopCheckFact[],
-): Promise<Source> {
+) {
   const keys = exactStorageKeys(source, carried);
   const exact = inArray(npPluginStorage.key, keys);
-  const bound = discoveryLimit + keys.length;
-  // Read carried identities and the next highest-priority candidates in one database snapshot.
-  // Prior identities sort first even after they leave the active discovery filter.
-  const rows = await getDb()
-    .select({
-      key: npPluginStorage.key,
-      value: npPluginStorage.value,
-      expiresAt: npPluginStorage.expiresAt,
-    })
-    .from(npPluginStorage)
-    .where(
-      and(
-        eq(npPluginStorage.pluginId, NP_SHOP_PLUGIN_ID),
-        eq(npPluginStorage.siteId, siteId),
-        gt(npPluginStorage.expiresAt, now),
-        or(exact, discovery),
-      ),
-    )
-    .orderBy(sql`case when ${exact} then 0 else 1 end`, ...ordering, asc(npPluginStorage.key))
-    .limit(bound + 1);
-  return collectFacts(rows.slice(0, bound), carried, rows.length > bound, project);
+  // Carried identities sort first even after they leave the active discovery filter.
+  return {
+    bound: discoveryLimit + keys.length,
+    where: and(
+      eq(npPluginStorage.pluginId, NP_SHOP_PLUGIN_ID),
+      eq(npPluginStorage.siteId, siteId),
+      gt(npPluginStorage.expiresAt, now),
+      or(exact, discovery),
+    ),
+    orderBy: [sql`case when ${exact} then 0 else 1 end`, ...ordering, asc(npPluginStorage.key)],
+  };
 }
 
 export function returnFacts(
@@ -298,8 +295,12 @@ export function returnFacts(
   >,
   settings: NpShopCheckSettings,
   now: Date,
+  reconciledAt?: string,
 ): ShopCheckFact[] {
-  if (Date.parse(request.updatedAt) > now.getTime())
+  if (
+    (reconciledAt && Date.parse(reconciledAt) > now.getTime()) ||
+    Date.parse(request.updatedAt) > now.getTime()
+  )
     throw new Error("Return observation predates the latest change.");
   const facts: ShopCheckFact[] = [];
   const href = "/admin/plugins/shop#shop-returns";
@@ -333,7 +334,9 @@ export function returnFacts(
       const inventoryEvidence = {
         restocked: "Shop restored the tracked units.",
         "not-required": "No units required stock restoration.",
-        "manual-required": "Stock requires manual reconciliation.",
+        "manual-required": reconciledAt
+          ? "Staff completed inventory reconciliation."
+          : "Stock requires manual reconciliation.",
         pending: "",
       };
       const evidence =
@@ -350,7 +353,7 @@ export function returnFacts(
         nextAction:
           stage === "review" && request.status === "approved"
             ? "Track warehouse receipt separately."
-            : stage === "receipt" && request.inventoryOutcome === "manual-required"
+            : stage === "receipt" && request.inventoryOutcome === "manual-required" && !reconciledAt
               ? "Review the separate inventory reconciliation item."
               : "No further follow-up for this stage.",
       });
@@ -361,10 +364,14 @@ export function returnFacts(
       key: `return:${request.orderId}:${request.id}:inventory`,
       label: `Return ${request.id} · inventory reconciliation`,
       href,
-      outcome: "open",
-      priority: "urgent",
-      evidence: `Warehouse receipt recorded at ${request.receivedAt}. Shop could not restore the tracked stock.`,
-      nextAction: "Open Shop returns and reconcile the received quantities against catalog stock.",
+      outcome: reconciledAt ? "resolved" : "open",
+      priority: reconciledAt ? "watch" : "urgent",
+      evidence: reconciledAt
+        ? `Staff recorded inventory reconciliation at ${reconciledAt}.`
+        : `Warehouse receipt recorded at ${request.receivedAt}. Shop could not restore the tracked stock.`,
+      nextAction: reconciledAt
+        ? "Inventory reconciliation is complete."
+        : "Reconcile the received quantities against catalog stock and record the result.",
     });
   }
   return facts;
@@ -384,20 +391,60 @@ async function readReturns(
     now.getTime() - settings.returnReceiptHours * 3_600_000,
   ).toISOString();
   const manualInventory = sql`(${value}->>'status' = 'received' and ${value}->>'inventoryOutcome' = 'manual-required')`;
-  return collectStored(
+  const scan = storedScan(
     siteId,
     now,
     carried,
     "returns",
-    sql`${like(npPluginStorage.key, "return:%")} and (${value}->>'status' in ('requested','approved') or ${manualInventory})`,
+    sql`${like(npPluginStorage.key, "return:%")} and (${value}->>'status' in ('requested','approved') or (${manualInventory} and not ${hasShopReturnInventoryReconciliation()}))`,
     [
       sql`case when ${manualInventory} or (${value}->>'status' = 'requested' and ${value}->>'requestedAt' <= ${reviewBefore})
           or (${value}->>'status' = 'approved' and ${value}->>'decidedAt' <= ${receiptBefore}) then 0 else 1 end`,
       sql`coalesce(${value}->>'decidedAt', ${value}->>'requestedAt')`,
     ],
-    (row) =>
-      returnFacts(requireStoredReturnAtKey(row.value, row.expiresAt, row.key), settings, now),
   );
+  const evidence = alias(npPluginStorage, "inventory_evidence");
+  const order = alias(npPluginStorage, "inventory_order");
+  const rows = await getDb()
+    .select({
+      ...storageFields,
+      evidence: { key: evidence.key, value: evidence.value, expiresAt: evidence.expiresAt },
+      order: { key: order.key, value: order.value, expiresAt: order.expiresAt },
+    })
+    .from(npPluginStorage)
+    .leftJoin(
+      evidence,
+      and(
+        eq(evidence.siteId, npPluginStorage.siteId),
+        eq(evidence.pluginId, npPluginStorage.pluginId),
+        eq(
+          evidence.key,
+          sql`${npShopReturnInventoryReconciliationKeyPrefix} || (${value}->>'orderId')`,
+        ),
+      ),
+    )
+    .leftJoin(
+      order,
+      and(
+        isNotNull(evidence.key),
+        eq(order.siteId, npPluginStorage.siteId),
+        eq(order.pluginId, npPluginStorage.pluginId),
+        eq(
+          order.key,
+          sql`'order:' || (${value}->>'ownerSegment') || ':' || (${value}->>'orderId')`,
+        ),
+      ),
+    )
+    .where(scan.where)
+    .orderBy(...scan.orderBy)
+    .limit(scan.bound + 1);
+  return collectFacts(rows.slice(0, scan.bound), carried, rows.length > scan.bound, (row) => {
+    const request = requireStoredReturnAtKey(row.value, row.expiresAt, row.key);
+    const record = row.evidence
+      ? requireReturnInventoryReconciliationForOrder(row.evidence, request, row.order)
+      : undefined;
+    return returnFacts(request, settings, now, record?.recordedAt);
+  });
 }
 
 export function notificationFacts(
@@ -450,7 +497,7 @@ export function notificationFacts(
 
 async function readNotifications(siteId: string, now: Date, carried: Set<string>): Promise<Source> {
   const value = npPluginStorage.value;
-  return collectStored(
+  const scan = storedScan(
     siteId,
     now,
     carried,
@@ -461,19 +508,25 @@ async function readNotifications(siteId: string, now: Date, carried: Set<string>
       sql`case when ${value}->>'status' = 'attention' then 0 else 1 end`,
       asc(npPluginStorage.updatedAt),
     ],
-    (row) => {
-      const event = requireShopOrderNotificationAtKey(row);
-      if (
-        [event.occurredAt, event.claimedAt, event.completedAt].some(
-          (time) => time && Date.parse(time) > now.getTime(),
-        )
-      )
-        throw new Error("Notification observation predates its latest change.");
-      return notificationFacts(event).filter(
-        (fact) => carried.has(fact.key) || event.status === "attention" || event.attempts > 0,
-      );
-    },
   );
+  const rows = await getDb()
+    .select(storageFields)
+    .from(npPluginStorage)
+    .where(scan.where)
+    .orderBy(...scan.orderBy)
+    .limit(scan.bound + 1);
+  return collectFacts(rows.slice(0, scan.bound), carried, rows.length > scan.bound, (row) => {
+    const event = requireShopOrderNotificationAtKey(row);
+    if (
+      [event.occurredAt, event.claimedAt, event.completedAt].some(
+        (time) => time && Date.parse(time) > now.getTime(),
+      )
+    )
+      throw new Error("Notification observation predates its latest change.");
+    return notificationFacts(event).filter(
+      (fact) => carried.has(fact.key) || event.status === "attention" || event.attempts > 0,
+    );
+  });
 }
 
 async function readSource(read: () => Promise<Source>): Promise<Source> {

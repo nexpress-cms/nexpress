@@ -96,6 +96,11 @@ export const npShopReturnReceiptActions = {
   receive: "receiveOperationsReturn",
 } as const;
 
+export const npShopReturnInventoryActions = {
+  review: "reviewOperationsReturnInventory",
+  complete: "completeOperationsReturnInventory",
+} as const;
+
 export const npShopReturnReceiptLimits = { maximumLines: 100 } as const;
 
 export const npShopReturnReviewReasons = [
@@ -146,9 +151,24 @@ export interface NpShopReturnReceiptResult {
   inventoryOutcome: "restocked" | "not-required" | "manual-required";
 }
 
+export type NpShopReturnInventoryReview = NpShopReturnReceiptReview;
+
+export interface NpShopReturnInventoryEvidence {
+  lines: { lineKey: string; quantity: number }[];
+  reason: string;
+}
+
+export interface NpShopReturnInventoryResult {
+  siteId: string;
+  key: string;
+  /** The warehouse receipt revision the reconciliation attests to. */
+  revision: number;
+  recordedAt: string;
+}
+
 function parseReturnKey(
   key: unknown,
-  expectedStage: "review" | "receipt",
+  expectedStage: "review" | "receipt" | "inventory",
 ): { orderId: string; returnId: string } | null {
   if (typeof key !== "string" || key.length > 200) return null;
   const [prefix, orderId, returnId, stage, extra] = key.split(":");
@@ -173,6 +193,10 @@ export function npParseShopReturnReceiptKey(key: unknown) {
   return parseReturnKey(key, "receipt");
 }
 
+export function npParseShopReturnInventoryKey(key: unknown) {
+  return parseReturnKey(key, "inventory");
+}
+
 // Match the immutable order's snapshot limits, including older orders.
 function snapshotText(value: unknown, max: number): value is string {
   return (
@@ -191,17 +215,74 @@ function isReceiptLine(value: unknown): value is NpShopReturnReceiptReview["line
   );
 }
 
-export function npIsShopReturnReceiptReview(value: unknown): value is NpShopReturnReceiptReview {
+function validLines<T extends { lineKey: string }>(
+  value: unknown,
+  isLine: (line: unknown) => line is T,
+): value is T[] {
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    value.length > npShopReturnReceiptLimits.maximumLines
+  )
+    return false;
+  const keys = new Set<string>();
+  for (const line of value) {
+    if (!isLine(line) || keys.has(line.lineKey)) return false;
+    keys.add(line.lineKey);
+  }
+  return true;
+}
+
+function isReturnLinesReview(
+  value: unknown,
+  stage: "receipt" | "inventory",
+): value is NpShopReturnReceiptReview {
   return (
     record(value, ["siteId", "key", "revision", "lines"]) &&
     npIsCanonicalSiteId(value.siteId) &&
-    npParseShopReturnReceiptKey(value.key) !== null &&
+    parseReturnKey(value.key, stage) !== null &&
     integer(value.revision, 1) &&
-    Array.isArray(value.lines) &&
-    value.lines.length >= 1 &&
-    value.lines.length <= npShopReturnReceiptLimits.maximumLines &&
-    value.lines.every(isReceiptLine) &&
-    new Set(value.lines.map((line) => line.lineKey)).size === value.lines.length
+    validLines(value.lines, isReceiptLine)
+  );
+}
+
+export function npIsShopReturnReceiptReview(value: unknown): value is NpShopReturnReceiptReview {
+  return isReturnLinesReview(value, "receipt");
+}
+
+export function npIsShopReturnInventoryReview(
+  value: unknown,
+): value is NpShopReturnInventoryReview {
+  return isReturnLinesReview(value, "inventory");
+}
+
+function isCountedLine(value: unknown): value is NpShopReturnInventoryEvidence["lines"][number] {
+  return (
+    record(value, ["lineKey", "quantity"]) &&
+    snapshotText(value.lineKey, 300) &&
+    integer(value.quantity, 1)
+  );
+}
+
+export function npIsShopReturnInventoryEvidence(
+  value: unknown,
+): value is NpShopReturnInventoryEvidence {
+  return (
+    record(value, ["lines", "reason"]) &&
+    validLines(value.lines, isCountedLine) &&
+    snapshotText(value.reason, npShopReturnReviewLimits.operatorNoteLength)
+  );
+}
+
+export function npIsShopReturnInventoryResult(
+  value: unknown,
+): value is NpShopReturnInventoryResult {
+  return (
+    record(value, ["siteId", "key", "revision", "recordedAt"]) &&
+    npIsCanonicalSiteId(value.siteId) &&
+    npParseShopReturnInventoryKey(value.key) !== null &&
+    integer(value.revision, 1) &&
+    timestamp(value.recordedAt)
   );
 }
 

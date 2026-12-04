@@ -9,6 +9,7 @@ import {
   npShopNotificationRetryActions,
   npShopOperationsRecipe,
   npShopReturnReceiptActions,
+  npShopReturnInventoryActions,
   npShopReturnReviewActions,
 } from "@nexpress/core/agent-contract";
 import { registerNotificationKind } from "@nexpress/core/community";
@@ -2031,6 +2032,7 @@ export function createShop(options: NpShopOptions = {}) {
             ...Object.values(npShopNotificationRetryActions),
             ...Object.values(npShopReturnReviewActions),
             ...Object.values(npShopReturnReceiptActions),
+            ...Object.values(npShopReturnInventoryActions),
           ],
         },
       ],
@@ -3682,6 +3684,7 @@ export function createShop(options: NpShopOptions = {}) {
             { name: "detail", label: "Request detail" },
             { name: "units", label: "Units" },
             { name: "inventory", label: "Inventory" },
+            { name: "inventoryReconciliation", label: "Inventory reconciliation" },
             { name: "operatorNote", label: "Operations note" },
             { name: "postageSettlement", label: "Postage settlement" },
             { name: "exchange", label: "Same-item exchange" },
@@ -5357,9 +5360,9 @@ export function createShop(options: NpShopOptions = {}) {
       },
       recentReturns: {
         kind: "table",
-        handler: async () => {
+        handler: async (_input, ctx) => {
           try {
-            const result = await npListRecentShopReturns();
+            const result = await npListRecentShopReturns(ctx.actionInvocation?.kind === "staff");
             return npAdminTable(result.rows, result.total);
           } catch (error) {
             return { ok: false, error: error instanceof Error ? error.message : "Unknown error" };
