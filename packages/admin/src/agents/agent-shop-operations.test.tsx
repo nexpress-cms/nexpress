@@ -86,6 +86,42 @@ it("shows the urgent stockout before continuing work and reports observed overfl
   expect(html).toMatch(/Needs action.*MUG.*0 units on hand.*PLATE/s);
 });
 
+it("keeps saved delivery plans visible for handoff and limits editing to active inventory items", () => {
+  const checkedAt = "2026-12-04T08:00:00.000Z";
+  const item: NpShopCheckReport["items"][number] = {
+    source: "inventory",
+    key: "product:12345678-1234-4123-8123-123456789abc:MUG-BLUE",
+    label: "MUG / MUG-BLUE",
+    status: "ongoing",
+    priority: "urgent",
+    evidence: "0 units on hand.",
+    nextAction: "Verify the planned delivery.",
+    href: "/admin/collections/products/12345678-1234-4123-8123-123456789abc",
+    firstSeenAt: checkedAt,
+    observedAt: checkedAt,
+    replenishmentPlan: { quantity: 12, expectedDate: "2026-12-06" },
+  };
+  const report: NpShopCheckReport = {
+    sequence: 1,
+    checkedAt,
+    coverage: { inventory: "partial", returns: "complete", notifications: "complete" },
+    items: [
+      item,
+      { ...item, key: item.key + "-RED", status: "unconfirmed" },
+      { ...item, key: item.key + "-GREEN", status: "resolved" },
+    ],
+  };
+  const readOnly = renderToStaticMarkup(<ShopCheckResults report={report} />);
+  expect(readOnly.match(/12 units expected on/g)).toHaveLength(3);
+  expect(readOnly).toContain('<time dateTime="2026-12-06">2026-12-06</time>');
+  expect(readOnly).not.toContain("Save replenishment plan");
+  const html = renderToStaticMarkup(
+    <ShopCheckResults report={report} onSaveReplenishmentPlan={vi.fn()} />,
+  );
+  expect(html.match(/Save replenishment plan/g)).toHaveLength(1);
+  expect(html).toMatch(/Edit replenishment plan.*for MUG \/ MUG-BLUE<\/span><\/summary>/);
+});
+
 it("offers a separate live review only for a current urgent notification when staff recovery is installed", () => {
   const order = "12345678-1234-4123-8123-123456789abc";
   const event = "12345678-1234-4123-8123-123456789abd";

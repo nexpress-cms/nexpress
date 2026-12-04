@@ -5,6 +5,7 @@ import {
 } from "@nexpress/core";
 import {
   npShopOperationsRecipe,
+  npShopReplenishmentPlanAction,
   npShopNotificationRetryActions,
   npShopReturnReviewActions,
   npShopReturnReceiptActions,
@@ -34,6 +35,7 @@ export async function getShopOperationsRecipeAvailability() {
   const hasFollowUps = (ids: string[]) =>
     ids.every((id) => actions.has(id) && declared.followUpActionIds?.includes(id));
   return {
+    replenishmentPlanAvailable: hasFollowUps([npShopReplenishmentPlanAction]),
     notificationRetryAvailable: hasFollowUps(Object.values(npShopNotificationRetryActions)),
     returnInventoryAvailable: hasFollowUps(Object.values(npShopReturnInventoryActions)),
     returnReceiptAvailable: hasFollowUps(Object.values(npShopReturnReceiptActions)),

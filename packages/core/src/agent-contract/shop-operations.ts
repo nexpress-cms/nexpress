@@ -101,6 +101,28 @@ export const npShopReturnInventoryActions = {
   complete: "completeOperationsReturnInventory",
 } as const;
 
+export const npShopReplenishmentPlanAction = "saveOperationsReplenishmentPlan";
+export const npShopReplenishmentQuantityLimit = 999_999_999;
+
+export interface NpShopReplenishmentPlan {
+  quantity: number;
+  /** Calendar date in the store's time zone. */
+  expectedDate: string;
+}
+
+export function npIsShopReplenishmentPlan(value: unknown): value is NpShopReplenishmentPlan {
+  if (
+    !record(value, ["quantity", "expectedDate"]) ||
+    !integer(value.quantity, 1, npShopReplenishmentQuantityLimit) ||
+    typeof value.expectedDate !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}$/u.test(value.expectedDate) ||
+    value.expectedDate.startsWith("0000")
+  )
+    return false;
+  const day = new Date(value.expectedDate + "T00:00:00.000Z");
+  return Number.isFinite(day.getTime()) && day.toISOString().slice(0, 10) === value.expectedDate;
+}
+
 export const npShopReturnReceiptLimits = { maximumLines: 100 } as const;
 
 export const npShopReturnReviewReasons = [
@@ -345,6 +367,8 @@ export interface NpShopCheckItem {
   href: string;
   status: "new" | "ongoing" | "resolved" | "retired" | "unconfirmed";
   firstSeenAt: string;
+  /** Staff handoff for this inventory incident. Older reports may omit it. */
+  replenishmentPlan?: NpShopReplenishmentPlan;
   /** Last successful observation of this item, even when a later check could not confirm it. */
   observedAt: string;
 }
@@ -410,18 +434,24 @@ export function npIsShopCheckSettings(value: unknown): value is NpShopCheckSetti
 
 function checkItem(value: unknown, checkedAt: string): value is NpShopCheckItem {
   return (
-    record(value, [
-      "source",
-      "key",
-      "label",
-      "priority",
-      "evidence",
-      "nextAction",
-      "href",
-      "status",
-      "firstSeenAt",
-      "observedAt",
-    ]) &&
+    record(
+      value,
+      [
+        "source",
+        "key",
+        "label",
+        "priority",
+        "evidence",
+        "nextAction",
+        "href",
+        "status",
+        "firstSeenAt",
+        "observedAt",
+      ],
+      ["replenishmentPlan"],
+    ) &&
+    (!Object.hasOwn(value, "replenishmentPlan") ||
+      (value.source === "inventory" && npIsShopReplenishmentPlan(value.replenishmentPlan))) &&
     npShopOperationsRecipe.sources.some((source) => source === value.source) &&
     text(value.key, 200) &&
     /^[a-zA-Z0-9_:.-]+$/u.test(value.key) &&

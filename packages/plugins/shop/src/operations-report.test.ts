@@ -1,4 +1,8 @@
-import { npIsShopCheckState, npShopOperationsRecipe } from "@nexpress/core/agent-contract";
+import {
+  npIsShopCheckState,
+  npIsShopReplenishmentPlan,
+  npShopOperationsRecipe,
+} from "@nexpress/core/agent-contract";
 import { describe, expect, it } from "vitest";
 import {
   composeShopCheckReport,
@@ -26,6 +30,20 @@ function sources(returns: ShopCheckSources["returns"]): ShopCheckSources {
 }
 
 describe("shop check handoff", () => {
+  it("accepts only a real arrival date and a bounded positive unit count", () => {
+    const plan = { expectedDate: "2028-02-29", quantity: 1 };
+    expect(npIsShopReplenishmentPlan(plan)).toBe(true);
+    for (const invalid of [
+      { ...plan, expectedDate: "2027-02-29" },
+      { ...plan, expectedDate: "2028-02-29T00:00:00Z" },
+      { ...plan, quantity: 0 },
+      { ...plan, quantity: 1.5 },
+      { ...plan, quantity: 1_000_000_000 },
+      { ...plan, note: "unexpected" },
+    ])
+      expect(npIsShopReplenishmentPlan(invalid)).toBe(false);
+  });
+
   it("keeps exact prior observations across a failed read and frees space only on a verified decision", () => {
     const cap = npShopOperationsRecipe.maxItemsPerSource;
     const facts = Array.from({ length: cap }, (_, index) => open("r" + String(index)));

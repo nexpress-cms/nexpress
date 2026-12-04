@@ -12,6 +12,7 @@ import {
   npIsShopNotificationRetryReview,
   npShopNotificationRetryActions as recovery,
   npShopOperationsRecipe as recipe,
+  npShopReplenishmentPlanAction,
 } from "@nexpress/core/agent-contract";
 import {
   npAgentProviderCalls,
@@ -47,6 +48,24 @@ function action(id: string, payload?: unknown, site = "default") {
       throw new Error(result.error ?? "Invalid Shop check response");
     return result.data;
   });
+}
+
+function stockProduct(sku: string, stockQuantity: number) {
+  return {
+    id: randomUUID(),
+    sku,
+    name: sku,
+    slug: sku.toLowerCase(),
+    description: npCreateEmptyRichTextContent(),
+    status: "published" as const,
+    visibility: "public" as const,
+    publishedAt: new Date(),
+    available: true,
+    trackInventory: true,
+    stockQuantity,
+    inventoryState: stockQuantity > 3 ? "in-stock" : "low-stock",
+    lowStockThreshold: 3,
+  };
 }
 
 function failedOrderEmail(subject: {
@@ -329,25 +348,10 @@ describe.skipIf(skipIfNoTestDb())("Shop operations recipe", () => {
 
   it("tracks a new stockout through restock while all ordinary inventory slots stay occupied", async () => {
     const db = await getTestDb();
-    const product = (sku: string, stockQuantity: number) => ({
-      id: randomUUID(),
-      sku,
-      name: sku,
-      slug: sku.toLowerCase(),
-      description: npCreateEmptyRichTextContent(),
-      status: "published" as const,
-      visibility: "public" as const,
-      publishedAt: new Date(),
-      available: true,
-      trackInventory: true,
-      stockQuantity,
-      inventoryState: stockQuantity > 3 ? "in-stock" : "low-stock",
-      lowStockThreshold: 3,
-    });
     const lowStock = Array.from({ length: recipe.maxItemsPerSource }, (_, i) =>
-      product(`LOW-${i}`, 2),
+      stockProduct(`LOW-${i}`, 2),
     );
-    const mug = product("MUG", 20);
+    const mug = stockProduct("MUG", 20);
     await db.insert(shopProductsTable).values([...lowStock, mug]);
     const initial = await action(recipe.read);
     const { siteId, revision } = await action(recipe.configure, {
@@ -396,6 +400,129 @@ describe.skipIf(skipIfNoTestDb())("Shop operations recipe", () => {
       expect(ongoing?.map((item) => item.key).sort()).toEqual(priorKeys);
       expect(ongoing?.every((item) => item.firstSeenAt === first?.checkedAt)).toBe(true);
     }
+  });
+
+  it("hands off one SKU’s replenishment plan and closes it only after stock exceeds its threshold", async () => {
+    const db = await getTestDb();
+    const product = stockProduct("MUG", 2);
+    await db.insert(shopProductsTable).values(product);
+    await db.insert(shopProductsVariantsTable).values([
+      { parentId: product.id, order: 0, name: "Blue", sku: "MUG-BLUE", stockQuantity: 0 },
+      { parentId: product.id, order: 1, name: "Red", sku: "MUG-RED", stockQuantity: 2 },
+    ]);
+    const key = `product:${product.id}:MUG-BLUE`;
+    const selected = and(
+      eq(shopProductsVariantsTable.parentId, product.id),
+      eq(shopProductsVariantsTable.sku, "MUG-BLUE"),
+    );
+    const stock = () =>
+      db.select().from(shopProductsVariantsTable).orderBy(shopProductsVariantsTable.order);
+    const setStock = (stockQuantity: number) =>
+      db.update(shopProductsVariantsTable).set({ stockQuantity }).where(selected);
+    const beforeStock = await stock();
+    const initial = await action(recipe.read);
+    const { siteId, revision } = await action(recipe.configure, {
+      siteId: initial.siteId,
+      revision: initial.revision,
+      settings: { ...initial.settings, enabled: true },
+    });
+    const check = (revision: number, sequence: number) =>
+      action(recipe.run, { siteId, revision, sequence });
+    const first = await check(revision, 0);
+    const target = { siteId, key, revision, sequence: 1 };
+    const expectedDate = new Date(Date.now() - 3 * 86_400_000).toISOString().slice(0, 10);
+    const requests = [12, 15].map((quantity) => ({ ...target, plan: { quantity, expectedDate } }));
+    await db.insert(npSites).values({ id: "other-shop", name: "Other shop" });
+    await expect(
+      action(npShopReplenishmentPlanAction, requests[0], "other-shop"),
+    ).rejects.toThrow();
+    expect(
+      await withCurrentSite(siteId, () =>
+        dispatchPluginAction("shop", npShopReplenishmentPlanAction, requests[0], {
+          kind: "plugin",
+          pluginId: "other",
+        }),
+      ),
+    ).toMatchObject({ ok: false });
+    expect(await action(recipe.read)).toEqual(first);
+
+    // Two staff submissions from the same observation cannot replace one another.
+    const attempts = await Promise.allSettled(
+      requests.map((body) => action(npShopReplenishmentPlanAction, body)),
+    );
+    expect(attempts.filter((attempt) => attempt.status === "fulfilled")).toHaveLength(1);
+    const winner = requests[attempts.findIndex((attempt) => attempt.status === "fulfilled")];
+    const saved = await action(recipe.read);
+    expect(saved.revision).toBe(revision + 1);
+    expect(saved.report?.sequence).toBe(1);
+    expect(saved.report?.items.find((item) => item.key === key)).toMatchObject({
+      status: "new",
+      replenishmentPlan: winner.plan,
+    });
+    expect(saved.report?.items.find((item) => item.key.endsWith(":MUG-RED"))).not.toHaveProperty(
+      "replenishmentPlan",
+    );
+    expect(await action(npShopReplenishmentPlanAction, winner)).toEqual(saved);
+    expect(await stock()).toEqual(beforeStock);
+
+    await setStock(3);
+    const partial = await check(saved.revision, 1);
+    expect(partial.report?.items.find((item) => item.key === key)).toMatchObject({
+      status: "ongoing",
+      firstSeenAt: first.report?.checkedAt,
+      replenishmentPlan: winner.plan,
+      evidence: expect.stringContaining("3 units on hand"),
+      nextAction: expect.stringMatching(/overdue/i),
+    });
+    await expect(
+      action(npShopReplenishmentPlanAction, { ...winner, revision: saved.revision }),
+    ).rejects.toThrow();
+
+    const amendedPlan = {
+      quantity: 20,
+      expectedDate: new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10),
+    };
+    const amended = await action(npShopReplenishmentPlanAction, {
+      ...target,
+      plan: amendedPlan,
+      revision: saved.revision,
+      sequence: 2,
+    });
+    expect(amended.revision).toBe(saved.revision + 1);
+    const [missing] = await db.delete(shopProductsVariantsTable).where(selected).returning();
+    const uncertain = await check(amended.revision, 2);
+    expect(uncertain.report?.items.find((item) => item.key === key)).toMatchObject({
+      status: "unconfirmed",
+      observedAt: partial.report?.checkedAt,
+      replenishmentPlan: amendedPlan,
+    });
+    await expect(
+      action(npShopReplenishmentPlanAction, {
+        ...winner,
+        revision: amended.revision,
+        sequence: 3,
+      }),
+    ).rejects.toThrow();
+
+    // Four units clear the threshold even though the amended plan anticipated more.
+    await db.insert(shopProductsVariantsTable).values({ ...missing, stockQuantity: 4 });
+    const resolved = await check(amended.revision, 3);
+    expect(resolved.report?.items.find((item) => item.key === key)).toMatchObject({
+      status: "resolved",
+      evidence: expect.stringContaining("4 units on hand"),
+    });
+    await expect(
+      action(npShopReplenishmentPlanAction, {
+        ...winner,
+        revision: amended.revision,
+        sequence: 4,
+      }),
+    ).rejects.toThrow();
+    await setStock(0);
+    const reopened = await check(amended.revision, 4);
+    const nextIncident = reopened.report?.items.find((item) => item.key === key);
+    expect(nextIncident).toMatchObject({ status: "new", firstSeenAt: reopened.report?.checkedAt });
+    expect(nextIncident).not.toHaveProperty("replenishmentPlan");
   });
 
   it("queues one reviewed notification and closes its finding only after the worker records a delivery", async () => {

@@ -1,11 +1,25 @@
 import { describe, expect, it } from "vitest";
 
-import { inventoryFacts, notificationFacts, returnFacts } from "./operations-sources.js";
+import {
+  inventoryCheckDay,
+  inventoryFacts,
+  notificationFacts,
+  returnFacts,
+} from "./operations-sources.js";
 
 const id = "11111111-1111-4111-8111-111111111111";
 const orderId = "22222222-2222-4222-8222-222222222222";
 
 describe("Shop operations observations", () => {
+  it("allows the whole expected arrival day in the store’s time zone", () => {
+    const now = new Date("2026-11-02T07:59:59.999Z");
+    expect(inventoryCheckDay(now, "Asia/Seoul")).toBe("2026-11-02");
+    expect(inventoryCheckDay(now, "America/Los_Angeles")).toBe("2026-11-01");
+    expect(inventoryCheckDay(new Date(now.getTime() + 1), "America/Los_Angeles")).toBe(
+      "2026-11-02",
+    );
+  });
+
   it("tracks the exact option through sellout, low stock, replenishment and retirement", () => {
     const product = {
       id,

@@ -6,7 +6,7 @@ import {
 } from "@nexpress/core/agent-contract";
 import { getCollectionRegistration } from "@nexpress/core/collections";
 import { getDb, npPluginStorage } from "@nexpress/core/db";
-import { requireSiteId } from "@nexpress/core/sites";
+import { getSiteById, requireSiteId } from "@nexpress/core/sites";
 import type { NpContentItem, NpPluginContext } from "@nexpress/plugin-sdk";
 import {
   and,
@@ -200,12 +200,24 @@ export function inventoryFacts(
   return facts;
 }
 
+/** Compare date-only arrivals against the store's Gregorian calendar day, including DST. */
+export function inventoryCheckDay(now: Date, timeZone: string): string {
+  return new Intl.DateTimeFormat("sv-SE", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+}
+
 async function readInventory(
   siteId: string,
   collection: string,
   ctx: Pick<NpPluginContext, "content">,
-  carried: Set<string>,
+  previous: NpShopCheckReport | null,
+  now: Date,
 ): Promise<Source> {
+  const carried = carryKeys(previous, "inventory");
   const ids = new Set<string>();
   for (const key of carried) {
     const [prefix, productId] = key.split(":");
@@ -228,12 +240,34 @@ async function readInventory(
     const row = byId.get(id);
     return row ? [row] : [];
   });
-  return collectFacts(
+  const result = collectFacts(
     readable,
     carried,
     candidates.length > discoveryLimit || byId.size !== ids.size,
     (row) => inventoryFacts(row, collection, carried),
   );
+  const expectedDates = new Map<string, string>();
+  for (const item of previous?.items ?? []) {
+    if (item.replenishmentPlan && carried.has(item.key))
+      expectedDates.set(item.key, item.replenishmentPlan.expectedDate);
+  }
+  if (!expectedDates.size) return result;
+  const pending = result.facts.flatMap((fact) => {
+    const expectedDate = expectedDates.get(fact.key);
+    return fact.outcome === "open" && expectedDate ? [{ fact, expectedDate }] : [];
+  });
+  if (pending.length) {
+    const site = await getSiteById(siteId);
+    if (!site) throw new Error("Cannot determine store time zone.");
+    const today = inventoryCheckDay(now, site.settings.timezone ?? "UTC");
+    for (const { fact, expectedDate } of pending) {
+      fact.nextAction =
+        expectedDate < today
+          ? "Follow up on the overdue replenishment plan. Confirm receipt and recheck stock."
+          : "Recheck stock against the threshold after the expected arrival.";
+    }
+  }
+  return result;
 }
 
 const storageFields = {
@@ -546,9 +580,7 @@ export async function readShopCheckSources(
 ): Promise<ShopCheckSources> {
   const siteId = await requireSiteId();
   const [inventory, returns, notifications] = await Promise.all([
-    readSource(() =>
-      readInventory(siteId, runtime.collections.products, ctx, carryKeys(previous, "inventory")),
-    ),
+    readSource(() => readInventory(siteId, runtime.collections.products, ctx, previous, now)),
     readSource(() => readReturns(siteId, now, settings, carryKeys(previous, "returns"))),
     readSource(() => readNotifications(siteId, now, carryKeys(previous, "notifications"))),
   ]);
