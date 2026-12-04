@@ -117,13 +117,13 @@ it("offers a separate live review only for a current urgent notification when st
   expect(renderToStaticMarkup(<ShopCheckResults report={report} />)).not.toContain("Review retry");
 });
 
-it("offers decisions only for installed, open staff review stages, including those below the urgency threshold", () => {
+it("offers each installed return action only on its live stage, including returns below the urgency threshold", () => {
   const orderId = "12345678-1234-4123-8123-123456789abc";
   const checkedAt = "2026-12-04T08:00:00.000Z";
   function item(
     suffix: number,
     status: NpShopCheckReport["items"][number]["status"],
-    stage: "review" | "receipt" = "review",
+    stage: "review" | "receipt" | "inventory" = "review",
   ): NpShopCheckReport["items"][number] {
     const returnId = `12345678-1234-4123-8123-123456789ab${suffix}`;
     return {
@@ -149,6 +149,9 @@ it("offers decisions only for installed, open staff review stages, including tho
       item(3, "unconfirmed"),
       item(4, "resolved"),
       item(5, "ongoing", "receipt"),
+      item(6, "unconfirmed", "receipt"),
+      item(7, "resolved", "receipt"),
+      item(8, "ongoing", "inventory"),
     ],
   };
   const html = renderToStaticMarkup(
@@ -158,6 +161,13 @@ it("offers decisions only for installed, open staff review stages, including tho
   for (const { label } of report.items.slice(0, 2)) {
     expect(html).toContain(`Review return ${label} on order ${orderId}`);
   }
+  const receiptOnly = renderToStaticMarkup(
+    <ShopCheckResults report={report} returnReceiptSiteId="default" />,
+  );
+  expect(receiptOnly.match(/aria-haspopup="dialog"/g)).toHaveLength(1);
+  expect(receiptOnly).toContain(
+    `Review warehouse receipt for return ${report.items[4].label} on order ${orderId}`,
+  );
   expect(renderToStaticMarkup(<ShopCheckResults report={report} />)).not.toContain(
     'aria-haspopup="dialog"',
   );

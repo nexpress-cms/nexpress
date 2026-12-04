@@ -7419,13 +7419,13 @@ function requireReturnableOrderLines(
   }
 }
 
-type ShopReturnReviewTarget = { siteId: string; returnId: string };
+type ShopReturnStaffTarget = { siteId: string; returnId: string };
 
 async function readReturnOrderForStaff(
   tx: NpShopTransaction,
   siteId: string,
   orderId: string,
-  target?: ShopReturnReviewTarget,
+  target?: ShopReturnStaffTarget,
 ): Promise<{ order: NpShopStoredOrder; returnRequest: NpShopStoredReturn }> {
   if (target && target.siteId !== siteId) {
     throw new NpShopReturnConflictError("return_not_found", "The selected return is unavailable.");
@@ -7464,7 +7464,7 @@ async function readReturnOrderForStaff(
   return { order, returnRequest };
 }
 
-export async function npReadShopReturnForReview(orderId: string, target: ShopReturnReviewTarget) {
+export async function npReadShopReturnForReview(orderId: string, target: ShopReturnStaffTarget) {
   const siteId = await requireSiteId();
   return getDb().transaction(async (tx) => {
     const { returnRequest } = await readReturnOrderForStaff(tx, siteId, orderId, target);
@@ -7605,7 +7605,7 @@ export async function npCancelShopReturn(
 export async function npApproveShopReturn(
   input: NpShopReturnStaffInput,
   staffUserId: string,
-  target?: ShopReturnReviewTarget,
+  target?: ShopReturnStaffTarget,
 ): Promise<NpShopReturn> {
   const siteId = await requireSiteId();
   return getDb().transaction(async (tx) => {
@@ -7660,7 +7660,7 @@ export async function npApproveShopReturn(
 export async function npRejectShopReturn(
   input: NpShopReturnStaffInput,
   staffUserId: string,
-  target?: ShopReturnReviewTarget,
+  target?: ShopReturnStaffTarget,
 ): Promise<NpShopReturn> {
   const siteId = await requireSiteId();
   return getDb().transaction(async (tx) => {
@@ -7712,21 +7712,49 @@ export async function npRejectShopReturn(
   });
 }
 
+function requireApprovedReturnForReceipt(returnRequest: NpShopStoredReturn): void {
+  if (returnRequest.status !== "approved") {
+    throw new NpShopReturnConflictError(
+      "return_invalid_transition",
+      "Only an approved return can be marked received.",
+    );
+  }
+}
+
+export async function npReadShopReturnForReceipt(orderId: string, target: ShopReturnStaffTarget) {
+  const siteId = await requireSiteId();
+  return getDb().transaction(async (tx) => {
+    const { order, returnRequest } = await readReturnOrderForStaff(tx, siteId, orderId, target);
+    requireApprovedReturnForReceipt(returnRequest);
+    const lines = npShopExchangeLinesFromOrder(order.lines, returnRequest.lines).map(
+      ({ lineKey, productName, variantName, variantSku, quantity }) => ({
+        lineKey,
+        productName,
+        variantName,
+        variantSku,
+        quantity,
+      }),
+    );
+    return { revision: returnRequest.revision, lines };
+  });
+}
+
 export async function npReceiveShopReturn(
   runtime: NpShopRuntime,
   input: NpShopReturnStaffInput,
   staffUserId: string,
+  target?: ShopReturnStaffTarget,
 ): Promise<NpShopReturn> {
   const siteId = await requireSiteId();
   return getDb().transaction(async (tx) => {
-    const { order, returnRequest } = await readReturnOrderForStaff(tx, siteId, input.orderId);
+    const { order, returnRequest } = await readReturnOrderForStaff(
+      tx,
+      siteId,
+      input.orderId,
+      target,
+    );
     requireReturnRevision(returnRequest, input.expectedRevision);
-    if (returnRequest.status !== "approved") {
-      throw new NpShopReturnConflictError(
-        "return_invalid_transition",
-        "Only an approved return can be marked received.",
-      );
-    }
+    requireApprovedReturnForReceipt(returnRequest);
     const requestedByKey = new Map(
       returnRequest.lines.map((line) => [line.lineKey, line.quantity]),
     );

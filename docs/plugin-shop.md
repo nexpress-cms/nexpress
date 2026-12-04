@@ -64,11 +64,11 @@ project's existing jobs worker. It checks whether the store is due every 15 minu
 available intervals are 15 minutes, one hour, four hours and one day. A fresh store starts
 with checks disabled. The recipe reads Shop records directly and needs no model connection.
 
-| Signal              | Staff sees                                                                                                                                              | Follow-up                                                                                                                                                                           |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Inventory           | Stock on hand and the configured threshold for a public, tracked product or an enabled option. Zero stock is urgent.                                    | The same product or SKU is checked again. A restock still below the threshold stays open. An explicit withdrawal from sale or tracking closes that watch as no longer applicable.   |
-| Returns             | A request waiting for review or an approved return waiting for warehouse receipt, with elapsed time and the store's target. An overdue stage is urgent. | Approval closes review and opens receipt tracking. Receipt, rejection and cancellation use the recorded return decision. Physical receipt and payment refunds have separate owners. |
-| Order notifications | Order event, channel, recorded attempts, retry status and whether staff need to intervene.                                                              | A retry remains open until the channel records a send or an explicit suppression. Staff can review one failed event and queue its failed channels for the delivery worker.          |
+| Signal              | Staff sees                                                                                                                                                | Follow-up                                                                                                                                                                         |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Inventory           | Stock on hand and the configured threshold for a public, tracked product or an enabled option. Zero stock is urgent.                                      | The same product or SKU is checked again. A restock still below the threshold stays open. An explicit withdrawal from sale or tracking closes that watch as no longer applicable. |
+| Returns             | Pending review and receipt show elapsed time against the store target. Overdue stages and received returns requiring inventory reconciliation are urgent. | Approval opens receipt tracking. A recorded receipt closes that stage. If Shop could not restore inventory, a separate item keeps the return visible.                             |
+| Order notifications | Order event, channel, recorded attempts, retry status and whether staff need to intervene.                                                                | A retry remains open until the channel records a send or an explicit suppression. Staff can review one failed event and queue its failed channels for the delivery worker.        |
 
 Each signal has 40 tracking places and up to 8 additional places for newly observed urgent
 items. For example, if 40 low-stock items stay open and another SKU sells out, the new
@@ -88,8 +88,17 @@ Open a return awaiting staff review to see its order and return IDs, request rea
 customer detail and unit count. These details are read from the current request when a
 staff member opens it. To reject a return, enter an operations note explaining the decision.
 The next check closes the review after either decision and starts tracking warehouse
-receipt for an approved return. Warehouse staff record physical receipt separately.
-A second staff member who opened the same request must refresh after the first decision.
+receipt for an approved return. A second staff member who opened the same request must
+refresh after the first decision.
+
+For an approved return, open its warehouse receipt item. Match the products, options and
+requested quantities from the original order against the shipment. Once every requested
+unit has arrived, confirm receipt. Shop records the receipt once and reports whether it
+restored the tracked units, the return had no tracked units, or stock needs manual
+reconciliation. In the last case, the next check closes the receipt and lists inventory
+reconciliation as a separate urgent item. Follow its link to Shop returns to compare the
+record with catalog stock. Checks keep showing this item while the retained return records
+`manual-required`. Physical receipt leaves payment and refund decisions to their existing workflow.
 
 For an order notification marked **Urgent**, review the current event from its report item.
 Confirm the order, event and affected channels. If email is listed, check the prior delivery

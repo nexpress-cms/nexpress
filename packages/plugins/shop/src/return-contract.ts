@@ -1,4 +1,8 @@
-import { npShopReturnReviewLimits, npShopReturnReviewReasons } from "@nexpress/core/agent-contract";
+import {
+  npShopReturnReceiptLimits,
+  npShopReturnReviewLimits,
+  npShopReturnReviewReasons,
+} from "@nexpress/core/agent-contract";
 import {
   npAnalyzeShopReturnLogistics,
   type NpShopReturnLogistics,
@@ -28,7 +32,7 @@ export const npShopReturnInventoryOutcomes = [
 export type NpShopReturnInventoryOutcome = (typeof npShopReturnInventoryOutcomes)[number];
 
 export const npShopReturnLimits = Object.freeze({
-  maximumLines: 100,
+  ...npShopReturnReceiptLimits,
   ...npShopReturnReviewLimits,
   adminListSize: 50,
   diagnosticSampleSize: 500,
