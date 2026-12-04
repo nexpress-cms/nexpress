@@ -152,6 +152,8 @@ it("offers each installed return action only on its live stage, including return
       item(6, "unconfirmed", "receipt"),
       item(7, "resolved", "receipt"),
       item(8, "ongoing", "inventory"),
+      item(9, "resolved", "inventory"),
+      item(0, "unconfirmed", "inventory"),
     ],
   };
   const html = renderToStaticMarkup(
@@ -167,6 +169,13 @@ it("offers each installed return action only on its live stage, including return
   expect(receiptOnly.match(/aria-haspopup="dialog"/g)).toHaveLength(1);
   expect(receiptOnly).toContain(
     `Review warehouse receipt for return ${report.items[4].label} on order ${orderId}`,
+  );
+  const inventoryOnly = renderToStaticMarkup(
+    <ShopCheckResults report={report} returnInventorySiteId="default" />,
+  );
+  expect(inventoryOnly.match(/aria-haspopup="dialog"/g)).toHaveLength(1);
+  expect(inventoryOnly).toContain(
+    `Review inventory reconciliation for return ${report.items[7].label} on order ${orderId}`,
   );
   expect(renderToStaticMarkup(<ShopCheckResults report={report} />)).not.toContain(
     'aria-haspopup="dialog"',

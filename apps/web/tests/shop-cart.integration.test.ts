@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   dispatchPluginAction,
+  runPluginScheduledTask,
   npAuditEvents,
   npNotifications,
   npPluginStorage,
@@ -9,7 +10,9 @@ import {
 import {
   npIsShopCheckState,
   npIsShopReturnReview,
+  npIsShopReturnInventoryResult,
   npShopOperationsRecipe as recipe,
+  npShopReturnInventoryActions as inventoryActions,
   npShopReturnReviewActions as reviewActions,
   npShopReturnReceiptActions as receiptActions,
 } from "@nexpress/core/agent-contract";
@@ -59,7 +62,7 @@ import {
   type NpShopTrackingPollRequest,
 } from "@nexpress/plugin-shop";
 import { createStripePaymentsAdapter } from "@nexpress/shop-payment-stripe";
-import { and, eq, inArray, like, or, sql } from "drizzle-orm";
+import { and, eq, inArray, like, ne, or, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import {
@@ -7013,9 +7016,9 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
     );
   });
 
-  it("receives exact approved return lines from the Shop operations check", async () => {
+  it("receives approved return lines and records manual inventory reconciliation exactly once", async () => {
     const db = await getTestDb();
-    const { siteId, dispatch, requestReturn, enableCheck } = await setupShopReturnCheck();
+    const { siteId, staff, dispatch, requestReturn, enableCheck } = await setupShopReturnCheck();
     await db.insert(shopProductsVariantsTable).values([
       { parentId: productId, order: 0, name: "Red", sku: "CUP-RED", stockQuantity: 5 },
       { parentId: productId, order: 1, name: "Blue", sku: "CUP-BLUE", stockQuantity: 3 },
@@ -7141,15 +7144,16 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
     expect(
       (await dispatch(receiptActions.receive, { ...confirmed, ...blueTarget, revision: 3 })).ok,
     ).toBe(false);
-    expect(
-      await db
+    const readVariantStock = () =>
+      db
         .select({
           sku: shopProductsVariantsTable.sku,
           stock: shopProductsVariantsTable.stockQuantity,
         })
         .from(shopProductsVariantsTable)
-        .orderBy(shopProductsVariantsTable.order),
-    ).toEqual([
+        .orderBy(shopProductsVariantsTable.order);
+    const stockAfterReceipt = await readVariantStock();
+    expect(stockAfterReceipt).toEqual([
       { sku: "CUP-RED", stock: 4 },
       { sku: "CUP-AZURE", stock: 2 },
     ]);
@@ -7179,6 +7183,148 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
       expect(JSON.stringify(state.report)).not.toContain(confirmed.operatorNote);
     }
     expect((await dispatch(receiptActions.review, { siteId, key: manualKey })).ok).toBe(false);
+
+    const evidenceKey = `return-inventory-reconciliation:${blue.orderId}`;
+    const existingRecords = () =>
+      db
+        .select()
+        .from(npPluginStorage)
+        .where(ne(npPluginStorage.key, evidenceKey))
+        .orderBy(npPluginStorage.key);
+    const original = await existingRecords();
+
+    const inventoryTarget = { siteId, key: manualKey };
+    const blueLine = { lineKey: `${productId}:CUP-BLUE`, quantity: 1 };
+    const review = await dispatch(inventoryActions.review, inventoryTarget);
+    expect(review).toEqual({
+      ok: true,
+      data: {
+        ...inventoryTarget,
+        revision: 3,
+        lines: [
+          { ...blueLine, productName: "Everyday cup", variantName: "Blue", variantSku: "CUP-BLUE" },
+        ],
+      },
+    });
+    expect((await dispatch(inventoryActions.review, inventoryTarget, plugin)).ok).toBe(false);
+    const reconciled = {
+      ...inventoryTarget,
+      revision: 3,
+      lines: [blueLine],
+      reason: "Counted the returned blue cup in the warehouse ledger.",
+    };
+    const redInventory = `return:${red.orderId}:${red.id}:inventory`;
+    expect((await dispatch(inventoryActions.complete, reconciled, plugin)).ok).toBe(false);
+    for (const change of [
+      { siteId: "other-shop" },
+      { key: `return:${blue.orderId}:${red.id}:inventory` },
+      { key: redInventory },
+      { revision: 2 },
+      { lines: [] },
+      { lines: [blueLine, blueLine] },
+      { lines: [{ ...blueLine, quantity: 2 }] },
+      { lines: [{ ...blueLine, lineKey: `${productId}:CUP-AZURE` }] },
+      { reason: " " },
+    ]) {
+      expect((await dispatch(inventoryActions.complete, { ...reconciled, ...change })).ok).toBe(
+        false,
+      );
+    }
+
+    const attempts = await Promise.all([
+      dispatch(inventoryActions.complete, reconciled),
+      dispatch(inventoryActions.complete, reconciled),
+    ]);
+    const completions = attempts.filter((result) => result.ok);
+    expect(completions).toHaveLength(1);
+    const result = completions[0]?.data;
+    if (!npIsShopReturnInventoryResult(result)) throw new Error("Invalid reconciliation result.");
+    expect(result).toMatchObject({ ...inventoryTarget, revision: 3 });
+    const [record] = await db
+      .select()
+      .from(npPluginStorage)
+      .where(eq(npPluginStorage.key, evidenceKey));
+    if (!record?.expiresAt) throw new Error("Expected a retained inventory reconciliation.");
+    expect(record).toMatchObject({
+      siteId,
+      pluginId: "shop",
+      expiresAt: original.find((row) => row.key === `return:${blue.orderId}`)?.expiresAt,
+      value: {
+        orderId: blue.orderId,
+        returnId: blue.id,
+        returnRevision: 3,
+        lines: [blueLine],
+        staffUserId: staff.userId,
+        recordedAt: result.recordedAt,
+        reason: reconciled.reason,
+      },
+    });
+    expect((await dispatch(inventoryActions.complete, reconciled)).ok).toBe(false);
+    expect(
+      await db.$count(
+        npAuditEvents,
+        and(
+          eq(npAuditEvents.action, "shop.return.inventory.reconcile"),
+          eq(npAuditEvents.targetId, blue.orderId),
+        ),
+      ),
+    ).toBe(1);
+    expect(await existingRecords()).toEqual(original);
+    expect(await readVariantStock()).toEqual(stockAfterReceipt);
+
+    expect(await dispatch("returnHealth")).toMatchObject({ ok: true, data: { level: "ok" } });
+    const staffTable = await dispatch("recentReturns");
+    expect(staffTable).toMatchObject({
+      ok: true,
+      data: {
+        rows: expect.arrayContaining([
+          expect.objectContaining({
+            id: blue.orderId,
+            inventory: "manual-required",
+            inventoryReconciliation: expect.stringContaining(reconciled.reason),
+          }),
+        ]),
+      },
+    });
+    const pluginTable = await dispatch("recentReturns", undefined, plugin);
+    expect(pluginTable.ok).toBe(true);
+    expect(JSON.stringify(pluginTable)).not.toContain(reconciled.reason);
+
+    // A carried item needs readable evidence for the exact return before it can close.
+    await db
+      .update(npPluginStorage)
+      .set({ value: sql`jsonb_set(${npPluginStorage.value}, '{reason}', '""'::jsonb)` })
+      .where(eq(npPluginStorage.key, evidenceKey));
+    const uncertain = await check(3);
+    expect(uncertain.report?.items).toContainEqual(
+      expect.objectContaining({ key: manualKey, status: "unconfirmed" }),
+    );
+    await db
+      .update(npPluginStorage)
+      .set({ value: record.value })
+      .where(eq(npPluginStorage.key, evidenceKey));
+    const closed = await check(4);
+    expect(closed.report?.items).toContainEqual(
+      expect.objectContaining({ key: manualKey, status: "resolved" }),
+    );
+    expect(JSON.stringify(closed.report)).not.toContain(reconciled.reason);
+    const next = await check(5);
+    expect(next.report?.coverage.returns).toBe("complete");
+    expect(next.report?.items.some((item) => item.key === manualKey)).toBe(false);
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(record.expiresAt.getTime() + 1);
+      await withCurrentSite(siteId, () => runPluginScheduledTask("shop", "maintain-orders"));
+      expect(
+        await db.$count(
+          npPluginStorage,
+          inArray(npPluginStorage.key, [evidenceKey, `return:${blue.orderId}`]),
+        ),
+      ).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("runs owner-scoped item returns through audited receipt and atomic inventory restoration", async () => {

@@ -132,6 +132,24 @@ describe("Shop operations observations", () => {
           : [],
       );
     }
+    const received = {
+      ...request,
+      status: "received",
+      inventoryOutcome: "manual-required",
+      decidedAt: decision,
+      receivedAt: decision,
+      updatedAt: decision,
+    } as const;
+    const recordedAt = now.toISOString();
+    const reconciled = returnFacts(received, settings, now, recordedAt);
+    expect(reconciled.find((fact) => fact.key.endsWith(":inventory"))).toMatchObject({
+      outcome: "resolved",
+      evidence: expect.stringContaining(recordedAt),
+    });
+    expect(reconciled.some((fact) => fact.outcome === "open")).toBe(false);
+    expect(() =>
+      returnFacts(received, settings, now, new Date(now.getTime() + 1).toISOString()),
+    ).toThrow();
     expect(
       returnFacts(
         { ...request, status: "cancelled", decidedAt: decision, updatedAt: decision },

@@ -98,6 +98,8 @@ describe("shop factory", () => {
       { id: "decideOperationsReturn", kind: "action" },
       { id: "reviewOperationsReturnReceipt", kind: "action" },
       { id: "receiveOperationsReturn", kind: "action" },
+      { id: "reviewOperationsReturnInventory", kind: "action" },
+      { id: "completeOperationsReturnInventory", kind: "action" },
       { id: "countShippingPolicies", kind: "metric" },
       { id: "shippingPolicyHealth", kind: "status" },
       { id: "countPromotions", kind: "metric" },

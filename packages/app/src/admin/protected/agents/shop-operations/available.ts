@@ -8,6 +8,7 @@ import {
   npShopNotificationRetryActions,
   npShopReturnReviewActions,
   npShopReturnReceiptActions,
+  npShopReturnInventoryActions,
 } from "@nexpress/core/agent-contract";
 
 import { ensureFor } from "../../../../lib/init-core";
@@ -34,6 +35,7 @@ export async function getShopOperationsRecipeAvailability() {
     ids.every((id) => actions.has(id) && declared.followUpActionIds?.includes(id));
   return {
     notificationRetryAvailable: hasFollowUps(Object.values(npShopNotificationRetryActions)),
+    returnInventoryAvailable: hasFollowUps(Object.values(npShopReturnInventoryActions)),
     returnReceiptAvailable: hasFollowUps(Object.values(npShopReturnReceiptActions)),
     returnReviewAvailable: hasFollowUps(Object.values(npShopReturnReviewActions)),
   };

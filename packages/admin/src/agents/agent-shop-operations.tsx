@@ -17,6 +17,7 @@ import { Label } from "../ui/label.js";
 import { AgentStudioApiError } from "./agent-studio-api.js";
 import { AgentStudioFrame } from "./agent-studio-frame.js";
 import { ShopNotificationRetry } from "./shop-notification-retry.js";
+import { ShopReturnInventory } from "./shop-return-inventory.js";
 import { ShopReturnReceipt } from "./shop-return-receipt.js";
 import { ShopReturnReview } from "./shop-return-review.js";
 import { postShopStaffAction } from "./shop-staff-review.js";
@@ -134,11 +135,13 @@ export function ShopCheckResults({
   notificationRetrySiteId,
   returnReviewSiteId,
   returnReceiptSiteId,
+  returnInventorySiteId,
 }: {
   report: NpShopCheckReport;
   notificationRetrySiteId?: string;
   returnReviewSiteId?: string;
   returnReceiptSiteId?: string;
+  returnInventorySiteId?: string;
 }) {
   const [queuedKeys, setQueuedKeys] = React.useState<string[]>([]);
   const complete = recipe.sources.every((source) => report.coverage[source] === "complete");
@@ -259,6 +262,12 @@ export function ShopCheckResults({
                           {returnReceiptSiteId && item.key.endsWith(":receipt") && (
                             <ShopReturnReceipt siteId={returnReceiptSiteId} itemKey={item.key} />
                           )}
+                          {returnInventorySiteId && item.key.endsWith(":inventory") && (
+                            <ShopReturnInventory
+                              siteId={returnInventorySiteId}
+                              itemKey={item.key}
+                            />
+                          )}
                         </>
                       )}
                   </li>
@@ -276,11 +285,13 @@ export function AgentShopOperationsView({
   notificationRetryAvailable = false,
   returnReviewAvailable = false,
   returnReceiptAvailable = false,
+  returnInventoryAvailable = false,
 }: {
   siteId: string;
   notificationRetryAvailable?: boolean;
   returnReviewAvailable?: boolean;
   returnReceiptAvailable?: boolean;
+  returnInventoryAvailable?: boolean;
 }) {
   const [state, setState] = React.useState<NpShopCheckState | null>(null);
   const [pending, setPending] = React.useState<Operation | null>("read");
@@ -401,6 +412,7 @@ export function AgentShopOperationsView({
               notificationRetrySiteId={notificationRetryAvailable ? siteId : undefined}
               returnReviewSiteId={returnReviewAvailable ? siteId : undefined}
               returnReceiptSiteId={returnReceiptAvailable ? siteId : undefined}
+              returnInventorySiteId={returnInventoryAvailable ? siteId : undefined}
             />
           ) : (
             <p className="text-sm">No check has been recorded yet.</p>

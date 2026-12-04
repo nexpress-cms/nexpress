@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 
+import type { NpShopReturnInventoryEvidence } from "@nexpress/core/agent-contract";
 import { getDb, npAuditEvents, npPluginStorage } from "@nexpress/core/db";
 import { npIsCanonicalSiteId, requireSiteId } from "@nexpress/core/sites";
 import {
@@ -226,10 +227,19 @@ import {
   npShopReturnLimits,
   type NpShopReturn,
   type NpShopReturnCancelInput,
+  type NpShopReturnLine,
   type NpShopReturnRequestInput,
   type NpShopReturnStaffInput,
   type NpShopStoredReturn,
 } from "./return-contract.js";
+import {
+  NP_SHOP_RETURN_INVENTORY_RECONCILIATION_CONTRACT,
+  hasShopReturnInventoryReconciliation,
+  npShopReturnInventoryReconciliationStorageKey,
+  requireShopReturnInventoryReconciliation,
+  shopReturnInventoryLinesMatch,
+  type NpShopStoredReturnInventoryReconciliation,
+} from "./return-inventory-reconciliation.js";
 import {
   NpShopTrackingContractError,
   npProjectShopTracking,
@@ -528,6 +538,7 @@ export interface NpShopAdminReturnRow {
   units: number;
   inventory: string;
   operatorNote: string;
+  inventoryReconciliation: string;
   postageSettlement: string;
   exchange: string;
   updatedAt: string;
@@ -3354,7 +3365,7 @@ async function purgeOrder(
       and(
         eq(npPluginStorage.pluginId, NP_SHOP_PLUGIN_ID),
         eq(npPluginStorage.siteId, siteId),
-        sql`${npPluginStorage.key} in (${orderStorageKey(order.ownerSegment, order.id)}, ${privateStorageKey(order.ownerSegment, order.id)}, ${maintenanceStorageKey(order.ownerSegment, order.id)}, ${lookupStorageKey(order.id)}, ${fulfillmentStorageKey(order.id)}, ${fulfillmentParcelsStorageKey(order.id)}, ${carrierBookingStorageKey(order.id)}, ${npShopPackingWorkStorageKey("outbound", order.id)}, ${npShopPackingWorkStorageKey("replacement", order.id)}, ${npShopPackingStatusStorageKey("outbound", order.id)}, ${npShopPackingStatusStorageKey("replacement", order.id)}, ${npShopPackingStatusPollStorageKey("outbound", order.id)}, ${npShopPackingStatusPollStorageKey("replacement", order.id)}, ${`tracking:${order.id}`}, ${npShopTrackingPollStorageKey(order.id)}, ${npShopExchangeTrackingStorageKey(order.id)}, ${npShopExchangeTrackingPollStorageKey(order.id)}, ${refundStorageKey(order.id)}, ${returnStorageKey(order.id)}, ${npShopExchangeStorageKey(order.id)}, ${npShopExchangeDestinationPrivateStorageKey(order.id)}, ${npShopExchangeCarrierBookingStorageKey(order.id)}, ${npShopExchangeParcelsStorageKey(order.id)}, ${`return-logistics:${order.id}`}, ${`return-logistics-private:${order.id}`}, ${npShopReturnTrackingStorageKey(order.id)}, ${npShopReturnTrackingPollStorageKey(order.id)}, ${`payment-adjustment:${order.id}`}, ${`promotion-reservation:${order.id}`})`,
+        sql`${npPluginStorage.key} in (${orderStorageKey(order.ownerSegment, order.id)}, ${privateStorageKey(order.ownerSegment, order.id)}, ${maintenanceStorageKey(order.ownerSegment, order.id)}, ${lookupStorageKey(order.id)}, ${fulfillmentStorageKey(order.id)}, ${fulfillmentParcelsStorageKey(order.id)}, ${carrierBookingStorageKey(order.id)}, ${npShopPackingWorkStorageKey("outbound", order.id)}, ${npShopPackingWorkStorageKey("replacement", order.id)}, ${npShopPackingStatusStorageKey("outbound", order.id)}, ${npShopPackingStatusStorageKey("replacement", order.id)}, ${npShopPackingStatusPollStorageKey("outbound", order.id)}, ${npShopPackingStatusPollStorageKey("replacement", order.id)}, ${`tracking:${order.id}`}, ${npShopTrackingPollStorageKey(order.id)}, ${npShopExchangeTrackingStorageKey(order.id)}, ${npShopExchangeTrackingPollStorageKey(order.id)}, ${refundStorageKey(order.id)}, ${returnStorageKey(order.id)}, ${npShopReturnInventoryReconciliationStorageKey(order.id)}, ${npShopExchangeStorageKey(order.id)}, ${npShopExchangeDestinationPrivateStorageKey(order.id)}, ${npShopExchangeCarrierBookingStorageKey(order.id)}, ${npShopExchangeParcelsStorageKey(order.id)}, ${`return-logistics:${order.id}`}, ${`return-logistics-private:${order.id}`}, ${npShopReturnTrackingStorageKey(order.id)}, ${npShopReturnTrackingPollStorageKey(order.id)}, ${`payment-adjustment:${order.id}`}, ${`promotion-reservation:${order.id}`})`,
       ),
     );
   await tx
@@ -7721,20 +7732,24 @@ function requireApprovedReturnForReceipt(returnRequest: NpShopStoredReturn): voi
   }
 }
 
+function returnReviewLines(order: NpShopStoredOrder, lines: NpShopReturnLine[]) {
+  return npShopExchangeLinesFromOrder(order.lines, lines).map(
+    ({ lineKey, productName, variantName, variantSku, quantity }) => ({
+      lineKey,
+      productName,
+      variantName,
+      variantSku,
+      quantity,
+    }),
+  );
+}
+
 export async function npReadShopReturnForReceipt(orderId: string, target: ShopReturnStaffTarget) {
   const siteId = await requireSiteId();
   return getDb().transaction(async (tx) => {
     const { order, returnRequest } = await readReturnOrderForStaff(tx, siteId, orderId, target);
     requireApprovedReturnForReceipt(returnRequest);
-    const lines = npShopExchangeLinesFromOrder(order.lines, returnRequest.lines).map(
-      ({ lineKey, productName, variantName, variantSku, quantity }) => ({
-        lineKey,
-        productName,
-        variantName,
-        variantSku,
-        quantity,
-      }),
-    );
+    const lines = returnReviewLines(order, returnRequest.lines);
     return { revision: returnRequest.revision, lines };
   });
 }
@@ -7805,6 +7820,139 @@ export async function npReceiveShopReturn(
       },
     );
     return npProjectShopReturn(received);
+  });
+}
+
+function trackedReturnLines(order: NpShopStoredOrder, returned: NpShopStoredReturn) {
+  const tracked = new Set(order.inventoryReservationLineKeys);
+  return returned.lines.filter((line) => tracked.has(line.lineKey));
+}
+
+type ReturnInventoryStorageRow = { key: string; value: unknown; expiresAt: Date | null };
+
+export function requireReturnInventoryReconciliationForOrder(
+  evidenceRow: ReturnInventoryStorageRow,
+  returned: NpShopStoredReturn,
+  orderRow: ReturnInventoryStorageRow | null,
+): NpShopStoredReturnInventoryReconciliation {
+  const order =
+    orderRow && requireStoredOrderAtKey(orderRow.value, orderRow.expiresAt, orderRow.key);
+  if (!order || !returnMatchesOrder(returned, order)) {
+    throw new Error("Inventory reconciliation does not match the original order.");
+  }
+  return requireShopReturnInventoryReconciliation(
+    evidenceRow,
+    returned,
+    trackedReturnLines(order, returned),
+  );
+}
+
+async function inventoryReconciliationForStaff(
+  tx: NpShopTransaction,
+  siteId: string,
+  orderId: string,
+  target: ShopReturnStaffTarget,
+) {
+  const { order, returnRequest } = await readReturnOrderForStaff(tx, siteId, orderId, target);
+  if (returnRequest.status !== "received" || returnRequest.inventoryOutcome !== "manual-required") {
+    throw new NpShopReturnConflictError(
+      "return_invalid_transition",
+      "The return is not awaiting an inventory check.",
+    );
+  }
+  const key = npShopReturnInventoryReconciliationStorageKey(orderId);
+  const [existing] = await tx
+    .select({ key: npPluginStorage.key })
+    .from(npPluginStorage)
+    .where(
+      and(
+        eq(npPluginStorage.pluginId, NP_SHOP_PLUGIN_ID),
+        eq(npPluginStorage.siteId, siteId),
+        eq(npPluginStorage.key, key),
+      ),
+    )
+    .limit(1);
+  if (existing) {
+    throw new NpShopReturnConflictError(
+      "return_invalid_transition",
+      "An inventory reconciliation already exists.",
+    );
+  }
+  const lines = trackedReturnLines(order, returnRequest);
+  if (!lines.length) throw new Error("The return has no tracked inventory to reconcile.");
+  return { order, returnRequest, lines, key };
+}
+
+export async function npReadShopReturnForInventory(orderId: string, target: ShopReturnStaffTarget) {
+  const siteId = await requireSiteId();
+  return getDb().transaction(async (tx) => {
+    const { order, returnRequest, lines } = await inventoryReconciliationForStaff(
+      tx,
+      siteId,
+      orderId,
+      target,
+    );
+    return { revision: returnRequest.revision, lines: returnReviewLines(order, lines) };
+  });
+}
+
+export async function npCompleteShopReturnInventory(
+  orderId: string,
+  target: ShopReturnStaffTarget,
+  expectedRevision: number,
+  evidence: NpShopReturnInventoryEvidence,
+  staffUserId: string,
+) {
+  const siteId = await requireSiteId();
+  return getDb().transaction(async (tx) => {
+    const { returnRequest, lines, key } = await inventoryReconciliationForStaff(
+      tx,
+      siteId,
+      orderId,
+      target,
+    );
+    requireReturnRevision(returnRequest, expectedRevision);
+    if (!shopReturnInventoryLinesMatch(evidence.lines, lines)) {
+      throw new NpShopReturnContractError("Invalid inventory reconciliation", [
+        "Every tracked return quantity must match.",
+      ]);
+    }
+    const recordedAt = new Date().toISOString();
+    const expiresAt = new Date(returnRequest.purgeAt);
+    const value = requireShopReturnInventoryReconciliation(
+      {
+        key,
+        expiresAt,
+        value: {
+          contract: NP_SHOP_RETURN_INVENTORY_RECONCILIATION_CONTRACT,
+          orderId,
+          returnId: returnRequest.id,
+          returnRevision: returnRequest.revision,
+          recordedAt,
+          staffUserId,
+          lines,
+          reason: evidence.reason,
+        },
+      },
+      returnRequest,
+      lines,
+    );
+    await tx
+      .insert(npPluginStorage)
+      .values({ siteId, pluginId: NP_SHOP_PLUGIN_ID, key, value, expiresAt });
+    await recordRequiredShopFulfillmentAudit(
+      tx,
+      siteId,
+      staffUserId,
+      "shop.return.inventory.reconcile",
+      orderId,
+      {
+        returnId: returnRequest.id,
+        returnRevision: returnRequest.revision,
+        trackedLineCount: lines.length,
+      },
+    );
+    return { revision: returnRequest.revision, recordedAt };
   });
 }
 
@@ -12022,7 +12170,7 @@ export function npCancelShopExchange(
   return updateShopExchange(runtime, input, staffUserId, "cancel");
 }
 
-export async function npListRecentShopReturns(): Promise<{
+export async function npListRecentShopReturns(includeReconciliationEvidence = false): Promise<{
   rows: NpShopAdminReturnRow[];
   total: number;
 }> {
@@ -12067,7 +12215,19 @@ export async function npListRecentShopReturns(): Promise<{
     npShopExchangeStorageKey(returnRequest.orderId),
   );
   const refundKeys = returnRequests.map((returnRequest) => refundStorageKey(returnRequest.orderId));
-  const relatedKeys = [...logisticsKeys, ...partialRefundKeys, ...exchangeKeys, ...refundKeys];
+  const reconciliationKeys = returnRequests
+    .filter((item) => item.inventoryOutcome === "manual-required")
+    .flatMap((item) => [
+      npShopReturnInventoryReconciliationStorageKey(item.orderId),
+      orderStorageKey(item.ownerSegment, item.orderId),
+    ]);
+  const relatedKeys = [
+    ...logisticsKeys,
+    ...partialRefundKeys,
+    ...exchangeKeys,
+    ...refundKeys,
+    ...reconciliationKeys,
+  ];
   const relatedRows =
     relatedKeys.length === 0
       ? []
@@ -12094,6 +12254,30 @@ export async function npListRecentShopReturns(): Promise<{
       );
       const exchangeRow = relatedByKey.get(npShopExchangeStorageKey(returnRequest.orderId));
       const refundRow = relatedByKey.get(refundStorageKey(returnRequest.orderId));
+      const evidence = relatedByKey.get(
+        npShopReturnInventoryReconciliationStorageKey(returnRequest.orderId),
+      );
+      let inventoryReconciliation =
+        returnRequest.inventoryOutcome === "manual-required" ? "Awaiting staff check" : "—";
+      if (evidence) {
+        try {
+          const record = requireReturnInventoryReconciliationForOrder(
+            evidence,
+            returnRequest,
+            relatedByKey.get(orderStorageKey(returnRequest.ownerSegment, returnRequest.orderId)) ??
+              null,
+          );
+          inventoryReconciliation = `Recorded at ${record.recordedAt}`;
+          if (includeReconciliationEvidence) {
+            const items = record.lines
+              .map((line) => `${line.lineKey} × ${line.quantity}`)
+              .join(", ");
+            inventoryReconciliation += ` by ${record.staffUserId}. ${items}. ${record.reason}`;
+          }
+        } catch {
+          inventoryReconciliation = "Invalid reconciliation record";
+        }
+      }
       let postageSettlement = partialRefundRow ? "refund-exists" : "unavailable";
       if (!partialRefundRow && logisticsRow) {
         try {
@@ -12147,6 +12331,7 @@ export async function npListRecentShopReturns(): Promise<{
         detail: returnRequest.detail ?? "—",
         units: returnRequest.lines.reduce((totalUnits, line) => totalUnits + line.quantity, 0),
         inventory: returnRequest.inventoryOutcome,
+        inventoryReconciliation,
         operatorNote: returnRequest.operatorNote ?? "—",
         postageSettlement,
         exchange,
@@ -12178,7 +12363,7 @@ export async function npCountShopReturns(): Promise<{
       rejected: sql<number>`count(*) filter (where ${npPluginStorage.value}->>'contract' = ${NP_SHOP_RETURN_STORAGE_CONTRACT} and ${npPluginStorage.value}->>'status' = 'rejected')::int`,
       received: sql<number>`count(*) filter (where ${npPluginStorage.value}->>'contract' = ${NP_SHOP_RETURN_STORAGE_CONTRACT} and ${npPluginStorage.value}->>'status' = 'received')::int`,
       cancelled: sql<number>`count(*) filter (where ${npPluginStorage.value}->>'contract' = ${NP_SHOP_RETURN_STORAGE_CONTRACT} and ${npPluginStorage.value}->>'status' = 'cancelled')::int`,
-      manualInventory: sql<number>`count(*) filter (where ${npPluginStorage.value}->>'contract' = ${NP_SHOP_RETURN_STORAGE_CONTRACT} and ${npPluginStorage.value}->>'inventoryOutcome' = 'manual-required')::int`,
+      manualInventory: sql<number>`count(*) filter (where ${npPluginStorage.value}->>'contract' = ${NP_SHOP_RETURN_STORAGE_CONTRACT} and ${npPluginStorage.value}->>'inventoryOutcome' = 'manual-required' and not ${hasShopReturnInventoryReconciliation()})::int`,
     })
     .from(npPluginStorage)
     .where(
@@ -12229,7 +12414,9 @@ export async function npCountShopReturns(): Promise<{
         continue;
       }
       const lookup = requireOrderLookup(lookupRow.value, lookupRow.expiresAt, lookupRow.key);
-      const [orderRow] = await db
+      const orderKey = orderStorageKey(lookup.ownerSegment, returnRequest.orderId);
+      const evidenceKey = npShopReturnInventoryReconciliationStorageKey(returnRequest.orderId);
+      const relatedRows = await db
         .select({
           key: npPluginStorage.key,
           value: npPluginStorage.value,
@@ -12240,10 +12427,13 @@ export async function npCountShopReturns(): Promise<{
           and(
             eq(npPluginStorage.pluginId, NP_SHOP_PLUGIN_ID),
             eq(npPluginStorage.siteId, siteId),
-            eq(npPluginStorage.key, orderStorageKey(lookup.ownerSegment, returnRequest.orderId)),
+            inArray(npPluginStorage.key, [orderKey, evidenceKey]),
           ),
-        )
-        .limit(1);
+        );
+      const orderRow = relatedRows.find((item) => item.key === orderKey);
+      const evidence = relatedRows.find((item) => item.key === evidenceKey);
+      if (evidence)
+        requireReturnInventoryReconciliationForOrder(evidence, returnRequest, orderRow ?? null);
       const order = orderRow
         ? requireStoredOrderAtKey(orderRow.value, orderRow.expiresAt, orderRow.key)
         : null;
