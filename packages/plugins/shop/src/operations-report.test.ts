@@ -1,4 +1,5 @@
 import {
+  npIsShopCheckSettings,
   npIsShopCheckState,
   npIsShopReplenishmentPlan,
   npShopOperationsRecipe,
@@ -26,10 +27,25 @@ function sources(returns: ShopCheckSources["returns"]): ShopCheckSources {
     inventory: { coverage: "complete", facts: [] },
     returns,
     notifications: { coverage: "complete", facts: [] },
+    fulfillments: { coverage: "complete", facts: [] },
   };
 }
 
 describe("shop check handoff", () => {
+  it("accepts legacy settings and bounds dispatch targets to whole hours", () => {
+    const settings = {
+      enabled: true,
+      intervalMinutes: 60,
+      returnReviewHours: 24,
+      returnReceiptHours: 168,
+    };
+    expect(npIsShopCheckSettings(settings)).toBe(true);
+    for (const hours of [1, 720])
+      expect(npIsShopCheckSettings({ ...settings, fulfillmentHours: hours })).toBe(true);
+    for (const hours of [0, 721, 1.5, null])
+      expect(npIsShopCheckSettings({ ...settings, fulfillmentHours: hours })).toBe(false);
+  });
+
   it("accepts only a real arrival date and a bounded positive unit count", () => {
     const plan = { expectedDate: "2028-02-29", quantity: 1 };
     expect(npIsShopReplenishmentPlan(plan)).toBe(true);

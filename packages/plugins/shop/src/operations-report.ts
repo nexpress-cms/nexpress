@@ -41,7 +41,12 @@ export function composeShopCheckReport(
   const report: NpShopCheckReport = {
     sequence: (previous?.sequence ?? 0) + 1,
     checkedAt,
-    coverage: { inventory: "complete", returns: "complete", notifications: "complete" },
+    coverage: {
+      inventory: "complete",
+      returns: "complete",
+      notifications: "complete",
+      fulfillments: "complete",
+    },
     items: [],
   };
   for (const source of npShopOperationsRecipe.sources) {

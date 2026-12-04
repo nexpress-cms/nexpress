@@ -24,6 +24,7 @@ import {
 } from "drizzle-orm";
 import { alias, type PgTable } from "drizzle-orm/pg-core";
 
+import type { NpShopStoredFulfillment } from "./fulfillment-contract.js";
 import type { ShopCheckFact, ShopCheckSources } from "./operations-report.js";
 import { NP_SHOP_PLUGIN_ID } from "./order-draft-service.js";
 import {
@@ -33,6 +34,7 @@ import {
 import { requireShopOrderNotificationAtKey } from "./order-notification-service.js";
 import {
   requireReturnInventoryReconciliationForOrder,
+  requireStoredFulfillment,
   requireStoredReturnAtKey,
 } from "./order-service.js";
 import type { NpShopStoredReturn } from "./return-contract.js";
@@ -276,11 +278,14 @@ const storageFields = {
   expiresAt: npPluginStorage.expiresAt,
 };
 
-function exactStorageKeys(source: "returns" | "notifications", carried: Set<string>) {
+type StoredSource = "returns" | "notifications" | "fulfillments";
+
+function exactStorageKeys(source: StoredSource, carried: Set<string>) {
   const keys = new Set<string>();
   for (const key of carried) {
     const [prefix, orderId, third] = key.split(":");
     if (!orderId || !uuid.test(orderId)) continue;
+    if (source === "fulfillments" && prefix === "fulfillment" && third === undefined) keys.add(key);
     if (source === "returns" && prefix === "return") keys.add(`return:${orderId}`);
     if (
       source === "notifications" &&
@@ -296,7 +301,7 @@ function storedScan(
   siteId: string,
   now: Date,
   carried: Set<string>,
-  source: "returns" | "notifications",
+  source: StoredSource,
   discovery: SQL,
   ordering: SQL[],
 ) {
@@ -313,6 +318,82 @@ function storedScan(
     ),
     orderBy: [sql`case when ${exact} then 0 else 1 end`, ...ordering, asc(npPluginStorage.key)],
   };
+}
+
+export function fulfillmentFact(
+  fulfillment: Pick<
+    NpShopStoredFulfillment,
+    "orderId" | "status" | "createdAt" | "updatedAt" | "shippedAt"
+  >,
+  targetHours: number,
+  now: Date,
+): ShopCheckFact {
+  if (Date.parse(fulfillment.updatedAt) > now.getTime())
+    throw new Error("Fulfillment observation predates the latest change.");
+  const common = {
+    key: `fulfillment:${fulfillment.orderId}`,
+    label: `Order ${fulfillment.orderId}`,
+    href: "/admin/plugins/shop#shop-fulfillments",
+  };
+  if (fulfillment.status === "shipped")
+    return {
+      ...common,
+      outcome: "resolved",
+      priority: "watch",
+      evidence: `Shop recorded shipment at ${fulfillment.shippedAt}.`,
+      nextAction: "Dispatch is complete.",
+    };
+  if (fulfillment.status === "cancelled")
+    return {
+      ...common,
+      outcome: "retired",
+      priority: "watch",
+      evidence: `Fulfillment cancelled. Last updated at ${fulfillment.updatedAt}.`,
+      nextAction: "Dispatch is no longer required.",
+    };
+  const hours = Math.floor((now.getTime() - Date.parse(fulfillment.createdAt)) / 3_600_000);
+  const stage =
+    fulfillment.status === "awaiting" ? "Awaiting fulfillment" : "Processing for shipment";
+  return {
+    ...common,
+    outcome: "open",
+    priority: hours >= targetHours ? "urgent" : "watch",
+    evidence: `${stage}. Paid at ${fulfillment.createdAt} (${hours}h ago). Store dispatch target is ${targetHours}h.`,
+    nextAction:
+      fulfillment.status === "awaiting"
+        ? "Check with fulfillment staff when preparation will start."
+        : "Confirm packing progress and whether the order has shipped.",
+  };
+}
+
+async function readFulfillments(
+  siteId: string,
+  now: Date,
+  settings: NpShopCheckSettings,
+  carried: Set<string>,
+): Promise<Source> {
+  const targetHours = settings.fulfillmentHours ?? npShopOperationsRecipe.defaultFulfillmentHours;
+  // Payment creates the fulfillment. Entering processing keeps that original dispatch clock.
+  const createdAt = sql`${npPluginStorage.value}->>'createdAt'`;
+  const cutoff = new Date(now.getTime() - targetHours * 3_600_000).toISOString();
+  const scan = storedScan(
+    siteId,
+    now,
+    carried,
+    "fulfillments",
+    sql`${like(npPluginStorage.key, "fulfillment:%")} and
+      ${npPluginStorage.value}->>'status' in ('awaiting', 'processing') and ${createdAt} <= ${cutoff}`,
+    [asc(createdAt)],
+  );
+  const rows = await getDb()
+    .select(storageFields)
+    .from(npPluginStorage)
+    .where(scan.where)
+    .orderBy(...scan.orderBy)
+    .limit(scan.bound + 1);
+  return collectFacts(rows.slice(0, scan.bound), carried, rows.length > scan.bound, (row) => [
+    fulfillmentFact(requireStoredFulfillment(row.value, row.expiresAt, row.key), targetHours, now),
+  ]);
 }
 
 export function returnFacts(
@@ -579,10 +660,11 @@ export async function readShopCheckSources(
   now: Date,
 ): Promise<ShopCheckSources> {
   const siteId = await requireSiteId();
-  const [inventory, returns, notifications] = await Promise.all([
+  const [inventory, returns, notifications, fulfillments] = await Promise.all([
     readSource(() => readInventory(siteId, runtime.collections.products, ctx, previous, now)),
     readSource(() => readReturns(siteId, now, settings, carryKeys(previous, "returns"))),
     readSource(() => readNotifications(siteId, now, carryKeys(previous, "notifications"))),
+    readSource(() => readFulfillments(siteId, now, settings, carryKeys(previous, "fulfillments"))),
   ]);
-  return { inventory, returns, notifications };
+  return { inventory, returns, notifications, fulfillments };
 }

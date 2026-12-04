@@ -37,12 +37,16 @@ it("keeps stale evidence visible without recommending a previous action or claim
   expect(html).not.toContain("No items need follow-up");
   expect(html).not.toContain("Tracking is full");
   expect(render({ ...report, items: [] })).toContain("No items were confirmed");
+  const legacyCoverage = {
+    inventory: "complete",
+    returns: "complete",
+    notifications: "complete",
+  } as const;
+  const historical = render({ ...report, items: [], coverage: legacyCoverage });
+  expect(historical).toMatch(/Order fulfillment<\/dt><dd>Not checked<\/dd>/);
+  expect(historical).not.toContain("No items need follow-up");
   expect(
-    render({
-      ...report,
-      items: [],
-      coverage: { inventory: "complete", returns: "complete", notifications: "complete" },
-    }),
+    render({ ...report, items: [], coverage: { ...legacyCoverage, fulfillments: "complete" } }),
   ).toContain("No items need follow-up");
 });
 
