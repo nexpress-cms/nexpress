@@ -1,6 +1,9 @@
 import { npAuthUuidPattern } from "../auth-contract/contract.js";
 import { npIsCanonicalSiteId } from "../sites/id-contract.js";
 
+// These sources are present in every saved report, including those from before fulfillment checks.
+const originalShopCheckSources = ["inventory", "returns", "notifications"] as const;
+
 /** A deterministic, Shop-owned Studio recipe. No provider connection or Gateway scope is required. */
 export const npShopOperationsRecipe = {
   id: "shop.operations-check",
@@ -8,7 +11,8 @@ export const npShopOperationsRecipe = {
   configure: "configureOperationsCheck",
   run: "runOperationsCheck",
   schedule: "shop-operations-check",
-  sources: ["inventory", "returns", "notifications"],
+  sources: [...originalShopCheckSources, "fulfillments"],
+  defaultFulfillmentHours: 24,
   intervals: [15, 60, 240, 1440],
   maxItemsPerSource: 40,
   /** Additional places admit only urgent discoveries. All admitted items retain follow-up. */
@@ -354,6 +358,7 @@ export interface NpShopCheckSettings {
   intervalMinutes: (typeof npShopOperationsRecipe.intervals)[number];
   returnReviewHours: number;
   returnReceiptHours: number;
+  fulfillmentHours?: number;
 }
 
 export interface NpShopCheckItem {
@@ -376,7 +381,10 @@ export interface NpShopCheckItem {
 export interface NpShopCheckReport {
   sequence: number;
   checkedAt: string;
-  coverage: Record<NpShopCheckSource, NpShopCheckCoverage>;
+  coverage: Record<(typeof originalShopCheckSources)[number], NpShopCheckCoverage> & {
+    /** Absent on reports saved before fulfillment checks. */
+    fulfillments?: NpShopCheckCoverage;
+  };
   items: NpShopCheckItem[];
   /** Observed urgent items beyond tracking capacity. Bounded reads can miss more. */
   untrackedUrgent?: Partial<Record<NpShopCheckSource, number>>;
@@ -424,11 +432,16 @@ function text(value: unknown, max: number): value is string {
 
 export function npIsShopCheckSettings(value: unknown): value is NpShopCheckSettings {
   return (
-    record(value, ["enabled", "intervalMinutes", "returnReviewHours", "returnReceiptHours"]) &&
+    record(
+      value,
+      ["enabled", "intervalMinutes", "returnReviewHours", "returnReceiptHours"],
+      ["fulfillmentHours"],
+    ) &&
     typeof value.enabled === "boolean" &&
     npShopOperationsRecipe.intervals.some((interval) => interval === value.intervalMinutes) &&
     integer(value.returnReviewHours, 1, 720) &&
-    integer(value.returnReceiptHours, 1, 720)
+    integer(value.returnReceiptHours, 1, 720) &&
+    (!Object.hasOwn(value, "fulfillmentHours") || integer(value.fulfillmentHours, 1, 720))
   );
 }
 
@@ -464,10 +477,14 @@ function checkItem(value: unknown, checkedAt: string): value is NpShopCheckItem 
     ) &&
     typeof value.href === "string" &&
     value.href.length <= 256 &&
-    (value.href === "/admin/plugins/shop" ||
-      value.href === "/admin/plugins/shop#shop-returns" ||
-      value.href === "/admin/plugins/shop#shop-order-notifications" ||
-      /^\/admin\/collections\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+$/u.test(value.href)) &&
+    (value.source === "fulfillments"
+      ? value.href === "/admin/plugins/shop#shop-fulfillments" &&
+        value.key.startsWith("fulfillment:") &&
+        shopUuid.test(value.key.slice("fulfillment:".length))
+      : value.href === "/admin/plugins/shop" ||
+        value.href === "/admin/plugins/shop#shop-returns" ||
+        value.href === "/admin/plugins/shop#shop-order-notifications" ||
+        /^\/admin\/collections\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+$/u.test(value.href)) &&
     timestamp(value.firstSeenAt) &&
     timestamp(value.observedAt) &&
     value.firstSeenAt <= value.observedAt &&
@@ -489,7 +506,7 @@ export function npIsShopCheckState(value: unknown): value is NpShopCheckState {
     !record(report, ["sequence", "checkedAt", "coverage", "items"], ["untrackedUrgent"]) ||
     !integer(report.sequence, 1) ||
     !timestamp(report.checkedAt) ||
-    !record(report.coverage, [...npShopOperationsRecipe.sources]) ||
+    !record(report.coverage, [...originalShopCheckSources], ["fulfillments"]) ||
     !Object.values(report.coverage).every(
       (level) => level === "complete" || level === "partial" || level === "unavailable",
     ) ||
@@ -501,7 +518,8 @@ export function npIsShopCheckState(value: unknown): value is NpShopCheckState {
   const keys = new Set<string>();
   const counts = new Map<string, number>();
   for (const item of report.items) {
-    if (!checkItem(item, report.checkedAt)) return false;
+    if (!checkItem(item, report.checkedAt) || !Object.hasOwn(report.coverage, item.source))
+      return false;
     const key = item.source + ":" + item.key;
     const group =
       item.source +

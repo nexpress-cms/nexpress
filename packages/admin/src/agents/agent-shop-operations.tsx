@@ -48,6 +48,7 @@ const successMessages: Record<Operation, string> = {
 };
 const sourceNames = {
   inventory: "Inventory",
+  fulfillments: "Order fulfillment",
   returns: "Returns",
   notifications: "Order notifications",
 };
@@ -83,6 +84,7 @@ function ShopCheckSettingsForm({
             const next = {
               enabled: fields.has("enabled"),
               intervalMinutes: Number(fields.get("intervalMinutes")),
+              fulfillmentHours: Number(fields.get("fulfillmentHours")),
               returnReviewHours: Number(fields.get("returnReviewHours")),
               returnReceiptHours: Number(fields.get("returnReceiptHours")),
             };
@@ -93,7 +95,7 @@ function ShopCheckSettingsForm({
             <input type="checkbox" name="enabled" defaultChecked={settings.enabled} />
             Enable store checks
           </Label>
-          <div className="grid gap-3 sm:grid-cols-3">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <div className="space-y-1.5">
               <Label htmlFor="shop-check-interval">Check frequency</Label>
               <select
@@ -108,6 +110,19 @@ function ShopCheckSettingsForm({
                   </option>
                 ))}
               </select>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="shop-check-fulfillment">Dispatch due after payment (hours)</Label>
+              <Input
+                type="number"
+                id="shop-check-fulfillment"
+                name="fulfillmentHours"
+                min={1}
+                max={720}
+                step={1}
+                required
+                defaultValue={settings.fulfillmentHours ?? recipe.defaultFulfillmentHours}
+              />
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="shop-check-review">Return review due after (hours)</Label>
@@ -265,11 +280,12 @@ export function ShopCheckResults({
       <dl className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
         {recipe.sources.map((source) => {
           const count = report.untrackedUrgent?.[source];
+          const coverage = report.coverage[source];
           return (
             <div key={source} className="flex gap-1">
               <dt className="font-medium">{sourceNames[source]}</dt>
               <dd>
-                {coverageNames[report.coverage[source]]}
+                {coverage === undefined ? "Not checked" : coverageNames[coverage]}
                 {count !== undefined && (
                   <p className="font-medium">
                     Tracking is full. The check found at least {count} more urgent{" "}

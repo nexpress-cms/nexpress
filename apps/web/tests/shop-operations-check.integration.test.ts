@@ -21,7 +21,12 @@ import {
   npPluginStorage,
 } from "@nexpress/core/db";
 import { npCreateEmptyRichTextContent } from "@nexpress/core/fields";
-import { shopCollections, shopPlugin } from "@nexpress/plugin-shop";
+import {
+  npRequireStoredShopFulfillment,
+  npShopFulfillmentLimits,
+  shopCollections,
+  shopPlugin,
+} from "@nexpress/plugin-shop";
 import { and, eq, ne } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -48,6 +53,14 @@ function action(id: string, payload?: unknown, site = "default") {
       throw new Error(result.error ?? "Invalid Shop check response");
     return result.data;
   });
+}
+
+function readSourceRows(db: Awaited<ReturnType<typeof getTestDb>>) {
+  return db
+    .select()
+    .from(npPluginStorage)
+    .where(ne(npPluginStorage.key, "operations-check:v1"))
+    .orderBy(npPluginStorage.key);
 }
 
 function stockProduct(sku: string, stockQuantity: number) {
@@ -195,13 +208,7 @@ describe.skipIf(skipIfNoTestDb())("Shop operations recipe", () => {
       { pluginId: "shop", siteId: "default", key: returnKey, value: storedReturn, expiresAt },
       { pluginId: "shop", siteId: "default", key: eventKey, value: notification, expiresAt },
     ]);
-    const sourceRows = () =>
-      db
-        .select()
-        .from(npPluginStorage)
-        .where(ne(npPluginStorage.key, "operations-check:v1"))
-        .orderBy(npPluginStorage.key);
-    const before = await sourceRows();
+    const before = await readSourceRows(db);
     const catalog = () =>
       Promise.all([
         db.select().from(shopProductsTable).orderBy(shopProductsTable.id),
@@ -241,6 +248,7 @@ describe.skipIf(skipIfNoTestDb())("Shop operations recipe", () => {
       inventory: "complete",
       returns: "complete",
       notifications: "complete",
+      fulfillments: "complete",
     });
     expect(first?.items).toHaveLength(3);
     expect(first?.items.every((item) => item.status === "new" && item.priority === "urgent")).toBe(
@@ -249,7 +257,7 @@ describe.skipIf(skipIfNoTestDb())("Shop operations recipe", () => {
     expect(JSON.stringify(first)).not.toContain(otherId);
     expect(JSON.stringify(first)).not.toContain(privateDetail);
     expect(JSON.stringify(first)).not.toContain(storedReturn.ownerSegment);
-    expect(await sourceRows()).toEqual(before);
+    expect(await readSourceRows(db)).toEqual(before);
     expect(await catalog()).toEqual(beforeCatalog);
     await tick();
     expect((await action(recipe.read)).report).toEqual(first);
@@ -287,7 +295,7 @@ describe.skipIf(skipIfNoTestDb())("Shop operations recipe", () => {
       })
       .where(eq(npPluginStorage.key, returnKey));
     await db.delete(npPluginStorage).where(eq(npPluginStorage.key, eventKey));
-    const changed = await sourceRows();
+    const changed = await readSourceRows(db);
     const changedCatalog = await catalog();
     const request = { siteId: initial.siteId, revision: enabled.revision, sequence: 1 };
     const [second, replay] = await Promise.all([
@@ -309,7 +317,7 @@ describe.skipIf(skipIfNoTestDb())("Shop operations recipe", () => {
       ]),
     );
     expect(second.report?.items).toHaveLength(4);
-    expect(await sourceRows()).toEqual(changed);
+    expect(await readSourceRows(db)).toEqual(changed);
     expect(await catalog()).toEqual(changedCatalog);
     await db.insert(npPluginStorage).values({
       pluginId: "shop",
@@ -344,6 +352,185 @@ describe.skipIf(skipIfNoTestDb())("Shop operations recipe", () => {
         .from(npPluginStorage)
         .where(and(eq(npPluginStorage.pluginId, "shop"), eq(npPluginStorage.siteId, "other-shop"))),
     ).toHaveLength(0);
+  });
+
+  it("reads a pre-fulfillment report and preserves a store's dispatch target across older settings saves", async () => {
+    const db = await getTestDb();
+    const siteId = "default";
+    const settings = {
+      enabled: true,
+      intervalMinutes: 60,
+      returnReviewHours: 24,
+      returnReceiptHours: 168,
+    };
+    const report = {
+      sequence: 3,
+      checkedAt: new Date().toISOString(),
+      items: [],
+      coverage: { inventory: "complete", returns: "complete", notifications: "complete" },
+    };
+    await db.insert(npPluginStorage).values({
+      pluginId: "shop",
+      siteId,
+      key: "operations-check:v1",
+      value: { siteId, revision: 1, settings, report },
+    });
+    expect((await action(recipe.read)).report).toEqual(report);
+    const scanned = await action(recipe.run, { siteId, revision: 1, sequence: report.sequence });
+    expect(scanned.report?.coverage.fulfillments).toBe("complete");
+    const updated = await action(recipe.configure, {
+      siteId,
+      revision: scanned.revision,
+      settings: { ...settings, fulfillmentHours: 72 },
+    });
+    const legacySave = {
+      siteId,
+      revision: updated.revision,
+      settings: { ...settings, intervalMinutes: 240 },
+    };
+    const saved = await action(recipe.configure, legacySave);
+    expect(saved.settings).toMatchObject({ intervalMinutes: 240, fulfillmentHours: 72 });
+    expect(await action(recipe.configure, legacySave)).toEqual(saved);
+  });
+
+  it("follows overdue paid fulfillments from their payment time through shipment, cancellation and unreadable evidence", async () => {
+    const db = await getTestDb();
+    const siteId = "default";
+    const now = Date.now();
+    const expiresAt = new Date(now + 60 * 86_400_000);
+    const ownerSegment = "guest:" + "a".repeat(64);
+    const operatorNote = "Private warehouse note";
+    const fulfillment = (ageHours: number, status: "awaiting" | "processing" = "awaiting") => {
+      const created = now - ageHours * 3_600_000;
+      const value = npRequireStoredShopFulfillment({
+        contract: "np.shop-fulfillment-storage.v1",
+        orderId: randomUUID(),
+        ownerSegment,
+        status,
+        revision: status === "awaiting" ? 1 : 2,
+        privateDataStatus: "retained",
+        carrier: null,
+        trackingNumber: null,
+        operatorNote,
+        createdAt: new Date(created).toISOString(),
+        updatedAt: new Date(status === "awaiting" ? created : now).toISOString(),
+        privateExpiresAt: new Date(
+          created + npShopFulfillmentLimits.privateRetentionSeconds * 1_000,
+        ).toISOString(),
+        shippedAt: null,
+        purgeAt: expiresAt.toISOString(),
+      });
+      return { pluginId: "shop", siteId, key: `fulfillment:${value.orderId}`, value, expiresAt };
+    };
+    const shipping = fulfillment(25, "processing");
+    const cancelling = fulfillment(28);
+    const missing = fulfillment(26),
+      invalid = fulfillment(27),
+      expiring = fulfillment(35 * 24);
+    const uncertain = [missing, invalid, expiring];
+    const tracked = [shipping, cancelling, ...uncertain];
+    const foreign = { ...fulfillment(50), siteId: "other-shop" };
+    await db.insert(npSites).values({ id: foreign.siteId, name: "Other shop" });
+    await db.insert(npPluginStorage).values([...tracked, fulfillment(2), foreign]);
+    const before = await readSourceRows(db);
+    const { settings } = await action(recipe.read);
+    const enabled = await action(recipe.configure, {
+      siteId,
+      revision: 0,
+      settings: { ...settings, enabled: true },
+    });
+    const check = (revision: number, sequence: number) =>
+      action(recipe.run, { siteId, revision, sequence });
+    const { report: first } = await check(enabled.revision, 0);
+    expect(first?.items.map((item) => item.key).sort()).toEqual(
+      tracked.map((row) => row.key).sort(),
+    );
+    expect(
+      first?.items.every(
+        (item) =>
+          item.source === "fulfillments" && item.priority === "urgent" && item.status === "new",
+      ),
+    ).toBe(true);
+    expect(first?.items.find((item) => item.key === shipping.key)?.evidence).toMatch(/processing/i);
+    expect(JSON.stringify(first)).not.toContain(ownerSegment);
+    expect(JSON.stringify(first)).not.toContain(operatorNote);
+    expect(await readSourceRows(db)).toEqual(before);
+
+    const raised = await action(recipe.configure, {
+      siteId,
+      revision: enabled.revision,
+      settings: { ...enabled.settings, fulfillmentHours: 72 },
+    });
+    const { report: carried } = await check(raised.revision, 1);
+    expect(carried?.items.map((item) => item.key).sort()).toEqual(
+      tracked.map((row) => row.key).sort(),
+    );
+    expect(carried?.items.find((item) => item.key === shipping.key)).toMatchObject({
+      status: "ongoing",
+      priority: "watch",
+    });
+
+    const inStore = (key: string) =>
+      and(
+        eq(npPluginStorage.siteId, siteId),
+        eq(npPluginStorage.pluginId, "shop"),
+        eq(npPluginStorage.key, key),
+      );
+    const updatedAt = new Date().toISOString();
+    const trackingNumber = "PRIVATE-TRACKING-00001";
+    for (const [row, update] of [
+      [
+        shipping,
+        { status: "shipped", shippedAt: updatedAt, carrier: "Private carrier", trackingNumber },
+      ],
+      [cancelling, { status: "cancelled" }],
+    ] as const) {
+      const value = npRequireStoredShopFulfillment({
+        ...row.value,
+        ...update,
+        updatedAt,
+        revision: row.value.revision + 1,
+        privateDataStatus: "redacted",
+      });
+      await db.update(npPluginStorage).set({ value }).where(inStore(row.key));
+    }
+    await db.delete(npPluginStorage).where(inStore(missing.key));
+    await db
+      .update(npPluginStorage)
+      .set({ value: { ...invalid.value, orderId: randomUUID() } })
+      .where(inStore(invalid.key));
+    const expiredAt = new Date(now - 1);
+    const expired = npRequireStoredShopFulfillment({
+      ...expiring.value,
+      purgeAt: expiredAt.toISOString(),
+    });
+    await db
+      .update(npPluginStorage)
+      .set({ value: expired, expiresAt: expiredAt })
+      .where(inStore(expiring.key));
+    const terminalRows = await readSourceRows(db);
+    const { report: followUp } = await check(raised.revision, 2);
+    expect(followUp?.coverage.fulfillments).toBe("partial");
+    expect(followUp?.items).toHaveLength(tracked.length);
+    for (const [row, status] of [
+      [shipping, "resolved"],
+      [cancelling, "retired"],
+    ] as const) {
+      expect(followUp?.items.find((item) => item.key === row.key)).toMatchObject({
+        status,
+        firstSeenAt: first?.checkedAt,
+      });
+    }
+    for (const row of uncertain) {
+      expect(followUp?.items.find((item) => item.key === row.key)).toMatchObject({
+        status: "unconfirmed",
+        observedAt: carried?.checkedAt,
+      });
+    }
+    expect(JSON.stringify(followUp)).not.toContain(trackingNumber);
+    expect(await readSourceRows(db)).toEqual(terminalRows);
+    expect(await db.$count(npAgentProviderCalls)).toBe(0);
+    expect(await db.$count(npAgentRuns)).toBe(0);
   });
 
   it("tracks a new stockout through restock while all ordinary inventory slots stay occupied", async () => {

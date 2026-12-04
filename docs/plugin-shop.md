@@ -58,8 +58,8 @@ pnpm db:migrate
 ## Agent Studio store checks
 
 With Shop enabled, a store administrator can open **Agent Studio → Shop operations check**,
-enable checks, save a frequency and set separate targets for return review and warehouse
-receipt. **Check now** collects the first report immediately. For scheduled checks, run the
+enable checks, save a frequency and set separate targets for dispatch after payment,
+return review and warehouse receipt. **Check now** collects the first report immediately. For scheduled checks, run the
 project's existing jobs worker. It checks whether the store is due every 15 minutes. The
 available intervals are 15 minutes, one hour, four hours and one day. A fresh store starts
 with checks disabled. The recipe reads Shop records directly and needs no model connection.
@@ -69,6 +69,15 @@ with checks disabled. The recipe reads Shop records directly and needs no model 
 | Inventory           | Stock on hand and the configured threshold for a public, tracked product or an enabled option. Zero stock is urgent.                                      | The same product or SKU is checked again. A restock still below the threshold stays open. An explicit withdrawal from sale or tracking closes that watch as no longer applicable. |
 | Returns             | Pending review and receipt show elapsed time against the store target. Overdue stages and received returns requiring inventory reconciliation are urgent. | Approval opens receipt tracking. A recorded receipt closes that stage. If Shop could not restore inventory, a separate item keeps the return visible.                             |
 | Order notifications | Order event, channel, recorded attempts, retry status and whether staff need to intervene.                                                                | A retry remains open until the channel records a send or an explicit suppression. Staff can review one failed event and queue its failed channels for the delivery worker.        |
+| Order fulfillment   | A paid order still awaiting or processing at the dispatch deadline is urgent. The item shows its order ID, stage, elapsed hours and store target.         | The next check follows the same order. A recorded shipment resolves it, and a cancellation ends tracking.                                                                         |
+
+The dispatch target defaults to 24 hours and accepts 1–720 whole hours. The clock starts
+when Shop confirms payment and creates the fulfillment record. Starting preparation
+keeps that clock running. For example, an order paid 30 hours ago and moved to processing
+2 hours ago is 6 hours overdue with the default target. Raising the target keeps an
+already tracked order visible until it ships or is cancelled. An expired, missing or
+unreadable record stays under **Needs confirmation**. Reports saved before fulfillment
+checks show **Not checked** for this source until the next check.
 
 Each signal has 40 tracking places and up to 8 additional places for newly observed urgent
 items. For example, if 40 low-stock items stay open and another SKU sells out, the new

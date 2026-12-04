@@ -59,6 +59,7 @@ function defaultState(siteId: string): NpShopCheckState {
       intervalMinutes: 60,
       returnReviewHours: 24,
       returnReceiptHours: 168,
+      fulfillmentHours: npShopOperationsRecipe.defaultFulfillmentHours,
     },
     report: null,
   };
@@ -124,7 +125,9 @@ function sameSettings(left: NpShopCheckSettings, right: NpShopCheckSettings): bo
     left.enabled === right.enabled &&
     left.intervalMinutes === right.intervalMinutes &&
     left.returnReviewHours === right.returnReviewHours &&
-    left.returnReceiptHours === right.returnReceiptHours
+    left.returnReceiptHours === right.returnReceiptHours &&
+    (left.fulfillmentHours ?? npShopOperationsRecipe.defaultFulfillmentHours) ===
+      (right.fulfillmentHours ?? npShopOperationsRecipe.defaultFulfillmentHours)
   );
 }
 
@@ -142,7 +145,12 @@ export async function configureShopCheck(input: unknown): Promise<NpShopCheckSta
   const db = getDb();
   return db.transaction(async (tx) => {
     if (revision === 0) {
-      const state: NpShopCheckState = { siteId, revision: 1, settings, report: null };
+      const state: NpShopCheckState = {
+        siteId,
+        revision: 1,
+        settings: { fulfillmentHours: npShopOperationsRecipe.defaultFulfillmentHours, ...settings },
+        report: null,
+      };
       const created = await tx
         .insert(npPluginStorage)
         .values({ pluginId: NP_SHOP_PLUGIN_ID, siteId, key: stateKey, value: state })
@@ -156,15 +164,17 @@ export async function configureShopCheck(input: unknown): Promise<NpShopCheckSta
       .where(stateRow(siteId))
       .for("update");
     const current = storedState(siteId, row);
+    // Older clients do not send a dispatch target. Preserve the store's current target.
+    const nextSettings = { ...current.settings, ...settings };
     // A retried save that lost its response can safely recover the winning settings.
     if (
-      sameSettings(settings, current.settings) &&
+      sameSettings(nextSettings, current.settings) &&
       (revision === current.revision || revision + 1 === current.revision)
     ) {
       return current;
     }
     if (revision !== current.revision) throw new NpConflictError(refreshMessage);
-    const state: NpShopCheckState = { ...current, settings, revision: revision + 1 };
+    const state: NpShopCheckState = { ...current, settings: nextSettings, revision: revision + 1 };
     await tx
       .update(npPluginStorage)
       .set({ value: state, updatedAt: new Date() })

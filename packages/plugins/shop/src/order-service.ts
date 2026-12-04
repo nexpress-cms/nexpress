@@ -857,7 +857,7 @@ function requireStoredPrivate(
   return privateData;
 }
 
-function requireStoredFulfillment(
+export function requireStoredFulfillment(
   value: unknown,
   expiresAt: Date | null,
   key: string,

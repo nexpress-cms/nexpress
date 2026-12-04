@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  fulfillmentFact,
   inventoryCheckDay,
   inventoryFacts,
   notificationFacts,
@@ -11,6 +12,25 @@ const id = "11111111-1111-4111-8111-111111111111";
 const orderId = "22222222-2222-4222-8222-222222222222";
 
 describe("Shop operations observations", () => {
+  it("measures the dispatch target from payment even when processing starts later", () => {
+    const fulfillment = {
+      orderId,
+      status: "processing",
+      createdAt: "2026-12-01T05:40:00.000Z",
+      updatedAt: "2026-12-02T05:39:00.000Z",
+      shippedAt: null,
+    } as const;
+    const due = new Date("2026-12-02T05:40:00.000Z");
+    expect(fulfillmentFact(fulfillment, 24, new Date(due.getTime() - 1)).priority).toBe("watch");
+    expect(fulfillmentFact(fulfillment, 24, due)).toMatchObject({
+      key: `fulfillment:${orderId}`,
+      outcome: "open",
+      priority: "urgent",
+      evidence: expect.stringMatching(/processing.*24h ago/i),
+    });
+    expect(() => fulfillmentFact(fulfillment, 24, new Date(fulfillment.createdAt))).toThrow();
+  });
+
   it("allows the whole expected arrival day in the store’s time zone", () => {
     const now = new Date("2026-11-02T07:59:59.999Z");
     expect(inventoryCheckDay(now, "Asia/Seoul")).toBe("2026-11-02");
