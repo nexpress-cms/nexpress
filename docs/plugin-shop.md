@@ -84,6 +84,13 @@ The report contains operational identifiers and bounded evidence.
 Reading a report or checking again never sends a message, changes stock, decides a return
 or issues a refund.
 
+Open a return awaiting staff review to see its order and return IDs, request reason,
+customer detail and unit count. These details are read from the current request when a
+staff member opens it. To reject a return, enter an operations note explaining the decision.
+The next check closes the review after either decision and starts tracking warehouse
+receipt for an approved return. Warehouse staff record physical receipt separately.
+A second staff member who opened the same request must refresh after the first decision.
+
 For an order notification marked **Urgent**, review the current event from its report item.
 Confirm the order, event and affected channels. If email is listed, check the prior delivery
 because a provider can accept a message before the worker records the send. Confirming

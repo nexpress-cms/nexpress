@@ -1,9 +1,13 @@
 import {
   npIsShopCheckSettings,
   npIsShopCheckState,
+  npParseShopReturnReviewKey,
   npShopOperationsRecipe,
+  npShopReturnReviewActions,
   type NpShopCheckSettings,
   type NpShopCheckState,
+  type NpShopReturnDecisionResult,
+  type NpShopReturnReview,
 } from "@nexpress/core/agent-contract";
 import { NpConflictError, NpValidationError } from "@nexpress/core";
 import { getDb, npPluginStorage } from "@nexpress/core/db";
@@ -14,6 +18,15 @@ import { and, eq, sql } from "drizzle-orm";
 import { composeShopCheckReport } from "./operations-report.js";
 import { readShopCheckSources } from "./operations-sources.js";
 import { NP_SHOP_PLUGIN_ID } from "./order-draft-service.js";
+import {
+  npApproveShopReturn,
+  npReadShopReturnForReview,
+  npRejectShopReturn,
+} from "./order-service.js";
+import {
+  npRequireShopReturnApproveInput,
+  npRequireShopReturnRejectInput,
+} from "./return-contract.js";
 import type { NpShopRuntime } from "./runtime.js";
 
 const stateKey = "operations-check:v1";
@@ -234,14 +247,58 @@ export async function runScheduledShopCheck(
   }
 }
 
-function staffAction(run: (input: unknown, ctx: NpPluginContext) => Promise<NpShopCheckState>) {
+function returnReviewTarget(input: Record<string, unknown>) {
+  const subject = npParseShopReturnReviewKey(input.key);
+  if (!subject || typeof input.key !== "string" || typeof input.siteId !== "string")
+    throw new NpValidationError(invalidMessage, []);
+  return { ...subject, siteId: input.siteId, key: input.key };
+}
+
+async function reviewReturn(input: unknown): Promise<NpShopReturnReview> {
+  if (!hasKeys(input, ["siteId", "key"])) throw new NpValidationError(invalidMessage, []);
+  const target = returnReviewTarget(input);
+  const review = await npReadShopReturnForReview(target.orderId, target);
+  return { siteId: target.siteId, key: target.key, ...review };
+}
+
+async function decideReturn(
+  input: unknown,
+  staffUserId: string,
+): Promise<NpShopReturnDecisionResult> {
+  if (
+    !hasKeys(input, ["siteId", "key", "revision", "decision", "operatorNote"]) ||
+    (input.decision !== "approve" && input.decision !== "reject")
+  )
+    throw new NpValidationError(invalidMessage, []);
+  const target = returnReviewTarget(input);
+  const payload = {
+    row: { id: target.orderId, returnRevision: input.revision },
+    values: { operatorNote: input.operatorNote },
+  };
+  const result =
+    input.decision === "approve"
+      ? await npApproveShopReturn(npRequireShopReturnApproveInput(payload), staffUserId, target)
+      : await npRejectShopReturn(npRequireShopReturnRejectInput(payload), staffUserId, target);
+  if (result.status !== "approved" && result.status !== "rejected")
+    throw new Error("Unexpected return status.");
+  return {
+    siteId: target.siteId,
+    key: target.key,
+    revision: result.revision,
+    status: result.status,
+  };
+}
+
+function staffAction<T>(
+  run: (input: unknown, staffUserId: string, ctx: NpPluginContext) => Promise<T>,
+) {
   return {
     kind: "action" as const,
     async handler(input: unknown, ctx: NpPluginContext) {
       if (ctx.actionInvocation?.kind !== "staff")
         return { ok: false, error: "Shop operations checks require a direct staff action." };
       try {
-        return { ok: true, data: await run(input, ctx) };
+        return { ok: true, data: await run(input, ctx.actionInvocation.userId, ctx) };
       } catch (error) {
         if (error instanceof NpConflictError) return { ok: false, error: refreshMessage };
         if (error instanceof NpValidationError) return { ok: false, error: invalidMessage };
@@ -258,6 +315,10 @@ export function createShopCheckActions(runtime: NpShopRuntime) {
   return {
     [npShopOperationsRecipe.read]: staffAction(readShopCheckState),
     [npShopOperationsRecipe.configure]: staffAction(configureShopCheck),
-    [npShopOperationsRecipe.run]: staffAction((input, ctx) => runShopCheck(runtime, ctx, input)),
+    [npShopOperationsRecipe.run]: staffAction((input, _staffUserId, ctx) =>
+      runShopCheck(runtime, ctx, input),
+    ),
+    [npShopReturnReviewActions.review]: staffAction(reviewReturn),
+    [npShopReturnReviewActions.decide]: staffAction(decideReturn),
   };
 }

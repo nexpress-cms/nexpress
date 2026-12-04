@@ -1,4 +1,18 @@
-import { npAuditEvents, npNotifications, npPluginStorage, withCurrentSite } from "@nexpress/core";
+import { randomUUID } from "node:crypto";
+import {
+  dispatchPluginAction,
+  npAuditEvents,
+  npNotifications,
+  npPluginStorage,
+  withCurrentSite,
+} from "@nexpress/core";
+import {
+  npIsShopCheckState,
+  npIsShopReturnReview,
+  npShopOperationsRecipe as recipe,
+  npShopReturnReviewActions as reviewActions,
+} from "@nexpress/core/agent-contract";
+import { loadPlugins, resetPlugins } from "@nexpress/core/bootstrap";
 import {
   countFollows,
   follow,
@@ -14,6 +28,9 @@ import {
   NpShopPaymentProviderError,
   npAnalyzeStoredShopOrder,
   npRequireShopOrderDraft,
+  npRequireShopOrder,
+  npRequireShopPaymentEvent,
+  npRequireShopReturn,
   npListShopProductReviews,
   npGetShopWishlistPage,
   npProcessShopPriceAlerts,
@@ -41,8 +58,8 @@ import {
   type NpShopTrackingPollRequest,
 } from "@nexpress/plugin-shop";
 import { createStripePaymentsAdapter } from "@nexpress/shop-payment-stripe";
-import { and, eq, like, sql } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { and, eq, inArray, like, or, sql } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import {
   shopCategoriesTable,
@@ -6761,6 +6778,227 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
     expect(prepareInit.headers).toMatchObject({ "Idempotency-Key": ids.attemptId });
     expect(stripeFetch.mock.calls[1]?.[0]).toBe(
       `https://api.stripe.com/v1/payment_intents/${paymentIntentId}`,
+    );
+  });
+
+  it("reviews and decides exact returns from the Shop operations check", async () => {
+    const db = await getTestDb();
+    const siteId = "default";
+    const staff = {
+      kind: "staff",
+      userId: (await seedUser({ email: "return-review@example.com" })).userId,
+    } as const;
+    const colleague = { kind: "staff", userId: (await seedUser()).userId } as const;
+    const shop = createShop({
+      payment: {
+        adapter: {
+          id: "test-pay",
+          verifyWebhook: ({ rawBody }) =>
+            npRequireShopPaymentEvent(JSON.parse(new TextDecoder().decode(rawBody))),
+        },
+      },
+    });
+    resetPlugins();
+    onTestFinished(resetPlugins);
+    await loadPlugins([shop.plugin]);
+    const dispatch = (
+      id: string,
+      input?: unknown,
+      caller: Parameters<typeof dispatchPluginAction>[3] = staff,
+    ) => withCurrentSite(siteId, () => dispatchPluginAction("shop", id, input, caller));
+    async function requestReturn(quantity: number, detail: string) {
+      const orderId = randomUUID();
+      const owner = await createPendingOrder(
+        { orderId, draftId: randomUUID(), intentId: randomUUID() },
+        "shop-customer@example.invalid",
+        { variantSku: null, quantity },
+      );
+      expect(
+        await payPendingOrder(shop, {
+          orderId,
+          eventId: `pay_${orderId}`,
+          paymentReference: `payment_${orderId}`,
+          amountMinor: quantity * 25_000,
+        }),
+      ).toMatchObject({ status: 200, body: { receipt: { outcome: "paid" } } });
+      expect(
+        await dispatch("shipFulfillment", {
+          row: { id: orderId, fulfillmentRevision: 1 },
+          values: { carrier: "Parcel Co", trackingNumber: "TEST-TRACK", operatorNote: "" },
+        }),
+      ).toMatchObject({ ok: true });
+      const shipped = await orderCall("GET", { ...owner, orderId });
+      const order = npRequireShopOrder((shipped.body as { order: unknown }).order);
+      const requested = await returnCall("POST", {
+        ...owner,
+        body: {
+          orderId,
+          expectedOrderRevision: order.revision,
+          lines: [{ lineKey: order.lines[0]!.key, quantity }],
+          reason: "defective",
+          detail,
+        },
+      });
+      expect(requested.status).toBe(200);
+      const item = npRequireShopReturn(
+        (requested.body as { returnRequest: unknown }).returnRequest,
+      );
+      return { orderId, id: item.id, key: `return:${orderId}:${item.id}:review`, detail, quantity };
+    }
+    const approved = await requestReturn(2, "Both handles are chipped");
+    const rejected = await requestReturn(1, "Glaze looks uneven");
+    const untouched = await requestReturn(1, "Box arrived dented");
+
+    const checkState = async (id: string, input?: unknown) => {
+      const result = await dispatch(id, input);
+      if (!result.ok || !npIsShopCheckState(result.data))
+        throw new Error("Expected Shop check state");
+      return result.data;
+    };
+    const initial = await checkState(recipe.read);
+    const { revision } = await checkState(recipe.configure, {
+      siteId,
+      revision: initial.revision,
+      settings: { ...initial.settings, enabled: true },
+    });
+    const check = (sequence: number) => checkState(recipe.run, { siteId, revision, sequence });
+    const first = await check(0);
+    expect(
+      first.report?.items
+        .filter((item) => item.source === "returns")
+        .map((item) => item.key)
+        .sort(),
+    ).toEqual([approved.key, rejected.key, untouched.key].sort());
+    const review = async (item: typeof approved) => {
+      const result = await dispatch(reviewActions.review, { siteId, key: item.key });
+      expect(result.data).toEqual({
+        siteId,
+        key: item.key,
+        revision: 1,
+        reason: "defective",
+        detail: item.detail,
+        units: item.quantity,
+      });
+      if (!result.ok || !npIsShopReturnReview(result.data))
+        throw new Error("Expected a valid live return review");
+      return { siteId, key: result.data.key, revision: result.data.revision };
+    };
+    const approve = { ...(await review(approved)), decision: "approve", operatorNote: null };
+    const reject = {
+      ...(await review(rejected)),
+      decision: "reject",
+      operatorNote: "Outside return policy",
+    };
+    const unaffected = async () => ({
+      inventory: await db.select().from(shopProductsTable),
+      records: await db
+        .select()
+        .from(npPluginStorage)
+        .where(
+          or(
+            like(npPluginStorage.key, "order:%"),
+            like(npPluginStorage.key, "payment%"),
+            like(npPluginStorage.key, "refund:%"),
+            like(npPluginStorage.key, "fulfillment:%"),
+            eq(npPluginStorage.key, `return:${untouched.orderId}`),
+          ),
+        )
+        .orderBy(npPluginStorage.key),
+    });
+    const before = await unaffected();
+    const mismatched = `return:${untouched.orderId}:${approved.id}:review`;
+    const plugin = { kind: "plugin", pluginId: "other" } as const;
+    expect((await dispatch(reviewActions.review, { siteId, key: mismatched })).ok).toBe(false);
+    expect(
+      (await dispatch(reviewActions.review, { siteId: "other-shop", key: approved.key })).ok,
+    ).toBe(false);
+    expect((await dispatch(reviewActions.review, { siteId, key: approved.key }, plugin)).ok).toBe(
+      false,
+    );
+    for (const invalid of [
+      { ...approve, key: mismatched },
+      { ...approve, siteId: "other-shop" },
+      { ...approve, revision: approve.revision + 1 },
+      { ...reject, operatorNote: null },
+    ])
+      expect((await dispatch(reviewActions.decide, invalid)).ok).toBe(false);
+    expect((await dispatch(reviewActions.decide, approve, plugin)).ok).toBe(false);
+
+    const competing = await Promise.all(
+      [staff, colleague].map((caller) => dispatch(reviewActions.decide, approve, caller)),
+    );
+    expect(competing.filter((result) => result.ok).map((result) => result.data)).toEqual([
+      { siteId, key: approved.key, revision: 2, status: "approved" },
+    ]);
+    expect(await dispatch(reviewActions.decide, reject)).toMatchObject({
+      ok: true,
+      data: { siteId, key: rejected.key, revision: 2, status: "rejected" },
+    });
+    expect((await dispatch(reviewActions.decide, { ...reject, decision: "approve" })).ok).toBe(
+      false,
+    );
+    const second = await check(1);
+    const returnItems = second.report?.items.filter((item) => item.source === "returns");
+    expect(returnItems).toHaveLength(4);
+    expect(returnItems).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ key: approved.key, status: "resolved" }),
+        expect.objectContaining({
+          key: `return:${approved.orderId}:${approved.id}:receipt`,
+          status: "new",
+        }),
+        expect.objectContaining({ key: rejected.key, status: "resolved" }),
+        expect.objectContaining({ key: untouched.key, status: "ongoing" }),
+      ]),
+    );
+    for (const state of [first, second]) {
+      const serialized = JSON.stringify(state);
+      for (const privateText of [
+        "defective",
+        approved.detail,
+        rejected.detail,
+        untouched.detail,
+        reject.operatorNote,
+      ])
+        expect(serialized).not.toContain(privateText);
+    }
+    expect(await unaffected()).toEqual(before);
+    expect(
+      await db
+        .select({
+          action: npAuditEvents.action,
+          orderId: npAuditEvents.targetId,
+          staffId: npAuditEvents.actorUserId,
+        })
+        .from(npAuditEvents)
+        .where(inArray(npAuditEvents.action, ["shop.return.approve", "shop.return.reject"]))
+        .orderBy(npAuditEvents.action),
+    ).toEqual([
+      {
+        action: "shop.return.approve",
+        orderId: approved.orderId,
+        staffId: competing[0]!.ok ? staff.userId : colleague.userId,
+      },
+      { action: "shop.return.reject", orderId: rejected.orderId, staffId: staff.userId },
+    ]);
+    expect(
+      await db
+        .select({ key: npPluginStorage.key })
+        .from(npPluginStorage)
+        .where(
+          or(
+            like(npPluginStorage.key, "order-notification:%:return.approved"),
+            like(npPluginStorage.key, "order-notification:%:return.rejected"),
+          ),
+        )
+        .orderBy(npPluginStorage.key),
+    ).toEqual(
+      [
+        `order-notification:${approved.orderId}:return.approved`,
+        `order-notification:${rejected.orderId}:return.rejected`,
+      ]
+        .sort()
+        .map((key) => ({ key })),
     );
   });
 

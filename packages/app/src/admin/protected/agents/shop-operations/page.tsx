@@ -9,10 +9,5 @@ export default async function ShopOperationsPage() {
   await requireAgentStudioPageAccess();
   const availability = await getShopOperationsRecipeAvailability();
   if (!availability) notFound();
-  return (
-    <AgentShopOperationsView
-      siteId={await requireSiteId()}
-      notificationRetryAvailable={availability.notificationRetryAvailable}
-    />
-  );
+  return <AgentShopOperationsView siteId={await requireSiteId()} {...availability} />;
 }

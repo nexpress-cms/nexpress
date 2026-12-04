@@ -7419,11 +7419,17 @@ function requireReturnableOrderLines(
   }
 }
 
+type ShopReturnReviewTarget = { siteId: string; returnId: string };
+
 async function readReturnOrderForStaff(
   tx: NpShopTransaction,
   siteId: string,
   orderId: string,
+  target?: ShopReturnReviewTarget,
 ): Promise<{ order: NpShopStoredOrder; returnRequest: NpShopStoredReturn }> {
+  if (target && target.siteId !== siteId) {
+    throw new NpShopReturnConflictError("return_not_found", "The selected return is unavailable.");
+  }
   await lockOrderLookup(tx, siteId, orderId);
   const lookup = await readOrderLookupForUpdate(tx, siteId, orderId);
   if (!lookup) {
@@ -7432,7 +7438,12 @@ async function readReturnOrderForStaff(
   await lockOrder(tx, siteId, lookup.ownerSegment, orderId);
   const order = await readStoredOrderForUpdate(tx, siteId, lookup.ownerSegment, orderId);
   const returnRequest = await readStoredReturn(tx, siteId, orderId, true);
-  if (!order || !returnRequest || !returnMatchesOrder(returnRequest, order)) {
+  if (
+    !order ||
+    !returnRequest ||
+    (target && returnRequest.id !== target.returnId) ||
+    !returnMatchesOrder(returnRequest, order)
+  ) {
     throw new NpShopReturnConflictError(
       "return_not_found",
       "The Shop return or its exact order is missing.",
@@ -7451,6 +7462,23 @@ async function readReturnOrderForStaff(
     );
   }
   return { order, returnRequest };
+}
+
+export async function npReadShopReturnForReview(orderId: string, target: ShopReturnReviewTarget) {
+  const siteId = await requireSiteId();
+  return getDb().transaction(async (tx) => {
+    const { returnRequest } = await readReturnOrderForStaff(tx, siteId, orderId, target);
+    if (returnRequest.status !== "requested") {
+      throw new NpShopReturnConflictError(
+        "return_invalid_transition",
+        "The return is no longer awaiting review.",
+      );
+    }
+    const units = returnRequest.lines.reduce((total, line) => total + line.quantity, 0);
+    if (!Number.isSafeInteger(units)) throw new Error("Invalid return unit count.");
+    const { revision, reason, detail } = returnRequest;
+    return { revision, reason, detail, units };
+  });
 }
 
 export async function npRequestShopReturn(
@@ -7577,10 +7605,16 @@ export async function npCancelShopReturn(
 export async function npApproveShopReturn(
   input: NpShopReturnStaffInput,
   staffUserId: string,
+  target?: ShopReturnReviewTarget,
 ): Promise<NpShopReturn> {
   const siteId = await requireSiteId();
   return getDb().transaction(async (tx) => {
-    const { order, returnRequest } = await readReturnOrderForStaff(tx, siteId, input.orderId);
+    const { order, returnRequest } = await readReturnOrderForStaff(
+      tx,
+      siteId,
+      input.orderId,
+      target,
+    );
     requireReturnRevision(returnRequest, input.expectedRevision);
     if (returnRequest.status !== "requested") {
       throw new NpShopReturnConflictError(
@@ -7626,10 +7660,16 @@ export async function npApproveShopReturn(
 export async function npRejectShopReturn(
   input: NpShopReturnStaffInput,
   staffUserId: string,
+  target?: ShopReturnReviewTarget,
 ): Promise<NpShopReturn> {
   const siteId = await requireSiteId();
   return getDb().transaction(async (tx) => {
-    const { order, returnRequest } = await readReturnOrderForStaff(tx, siteId, input.orderId);
+    const { order, returnRequest } = await readReturnOrderForStaff(
+      tx,
+      siteId,
+      input.orderId,
+      target,
+    );
     requireReturnRevision(returnRequest, input.expectedRevision);
     if (returnRequest.status !== "requested") {
       throw new NpShopReturnConflictError(
