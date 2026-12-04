@@ -287,7 +287,14 @@ async function collectStored(
 export function returnFacts(
   request: Pick<
     NpShopStoredReturn,
-    "id" | "orderId" | "status" | "requestedAt" | "decidedAt" | "receivedAt" | "updatedAt"
+    | "id"
+    | "orderId"
+    | "status"
+    | "requestedAt"
+    | "decidedAt"
+    | "receivedAt"
+    | "updatedAt"
+    | "inventoryOutcome"
   >,
   settings: NpShopCheckSettings,
   now: Date,
@@ -323,25 +330,42 @@ export function returnFacts(
             : "Check warehouse receipt for the approved return.",
       });
     } else {
-      const decision =
+      const inventoryEvidence = {
+        restocked: "Shop restored the tracked units.",
+        "not-required": "No units required stock restoration.",
+        "manual-required": "Stock requires manual reconciliation.",
+        pending: "",
+      };
+      const evidence =
         stage === "receipt"
-          ? "Warehouse receipt recorded"
-          : request.status === "received"
-            ? "Approved"
-            : request.status;
+          ? `Warehouse receipt recorded at ${request.receivedAt}. ${inventoryEvidence[request.inventoryOutcome]}`
+          : `${request.status === "received" ? "Approved" : request.status} at ${request.decidedAt}.`;
       facts.push({
         key,
         label,
         href,
         outcome: request.status === "cancelled" ? "retired" : "resolved",
         priority: "watch",
-        evidence: `${decision} at ${stage === "receipt" ? request.receivedAt : request.decidedAt}.`,
+        evidence,
         nextAction:
           stage === "review" && request.status === "approved"
             ? "Track warehouse receipt separately."
-            : "No further follow-up for this stage.",
+            : stage === "receipt" && request.inventoryOutcome === "manual-required"
+              ? "Review the separate inventory reconciliation item."
+              : "No further follow-up for this stage.",
       });
     }
+  }
+  if (request.status === "received" && request.inventoryOutcome === "manual-required") {
+    facts.push({
+      key: `return:${request.orderId}:${request.id}:inventory`,
+      label: `Return ${request.id} · inventory reconciliation`,
+      href,
+      outcome: "open",
+      priority: "urgent",
+      evidence: `Warehouse receipt recorded at ${request.receivedAt}. Shop could not restore the tracked stock.`,
+      nextAction: "Open Shop returns and reconcile the received quantities against catalog stock.",
+    });
   }
   return facts;
 }
@@ -359,14 +383,15 @@ async function readReturns(
   const receiptBefore = new Date(
     now.getTime() - settings.returnReceiptHours * 3_600_000,
   ).toISOString();
+  const manualInventory = sql`(${value}->>'status' = 'received' and ${value}->>'inventoryOutcome' = 'manual-required')`;
   return collectStored(
     siteId,
     now,
     carried,
     "returns",
-    sql`${like(npPluginStorage.key, "return:%")} and ${value}->>'status' in ('requested','approved')`,
+    sql`${like(npPluginStorage.key, "return:%")} and (${value}->>'status' in ('requested','approved') or ${manualInventory})`,
     [
-      sql`case when (${value}->>'status' = 'requested' and ${value}->>'requestedAt' <= ${reviewBefore})
+      sql`case when ${manualInventory} or (${value}->>'status' = 'requested' and ${value}->>'requestedAt' <= ${reviewBefore})
           or (${value}->>'status' = 'approved' and ${value}->>'decidedAt' <= ${receiptBefore}) then 0 else 1 end`,
       sql`coalesce(${value}->>'decidedAt', ${value}->>'requestedAt')`,
     ],

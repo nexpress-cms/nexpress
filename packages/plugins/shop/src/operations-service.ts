@@ -1,12 +1,16 @@
 import {
   npIsShopCheckSettings,
   npIsShopCheckState,
+  npParseShopReturnReceiptKey,
   npParseShopReturnReviewKey,
   npShopOperationsRecipe,
+  npShopReturnReceiptActions,
   npShopReturnReviewActions,
   type NpShopCheckSettings,
   type NpShopCheckState,
   type NpShopReturnDecisionResult,
+  type NpShopReturnReceiptResult,
+  type NpShopReturnReceiptReview,
   type NpShopReturnReview,
 } from "@nexpress/core/agent-contract";
 import { NpConflictError, NpValidationError } from "@nexpress/core";
@@ -20,11 +24,14 @@ import { readShopCheckSources } from "./operations-sources.js";
 import { NP_SHOP_PLUGIN_ID } from "./order-draft-service.js";
 import {
   npApproveShopReturn,
+  npReadShopReturnForReceipt,
   npReadShopReturnForReview,
+  npReceiveShopReturn,
   npRejectShopReturn,
 } from "./order-service.js";
 import {
   npRequireShopReturnApproveInput,
+  npRequireShopReturnReceiveInput,
   npRequireShopReturnRejectInput,
 } from "./return-contract.js";
 import type { NpShopRuntime } from "./runtime.js";
@@ -247,8 +254,8 @@ export async function runScheduledShopCheck(
   }
 }
 
-function returnReviewTarget(input: Record<string, unknown>) {
-  const subject = npParseShopReturnReviewKey(input.key);
+function returnTarget(input: Record<string, unknown>, parseKey: typeof npParseShopReturnReviewKey) {
+  const subject = parseKey(input.key);
   if (!subject || typeof input.key !== "string" || typeof input.siteId !== "string")
     throw new NpValidationError(invalidMessage, []);
   return { ...subject, siteId: input.siteId, key: input.key };
@@ -256,7 +263,7 @@ function returnReviewTarget(input: Record<string, unknown>) {
 
 async function reviewReturn(input: unknown): Promise<NpShopReturnReview> {
   if (!hasKeys(input, ["siteId", "key"])) throw new NpValidationError(invalidMessage, []);
-  const target = returnReviewTarget(input);
+  const target = returnTarget(input, npParseShopReturnReviewKey);
   const review = await npReadShopReturnForReview(target.orderId, target);
   return { siteId: target.siteId, key: target.key, ...review };
 }
@@ -270,7 +277,7 @@ async function decideReturn(
     (input.decision !== "approve" && input.decision !== "reject")
   )
     throw new NpValidationError(invalidMessage, []);
-  const target = returnReviewTarget(input);
+  const target = returnTarget(input, npParseShopReturnReviewKey);
   const payload = {
     row: { id: target.orderId, returnRevision: input.revision },
     values: { operatorNote: input.operatorNote },
@@ -287,6 +294,39 @@ async function decideReturn(
     revision: result.revision,
     status: result.status,
   };
+}
+
+async function reviewReturnReceipt(input: unknown): Promise<NpShopReturnReceiptReview> {
+  if (!hasKeys(input, ["siteId", "key"])) throw new NpValidationError(invalidMessage, []);
+  const target = returnTarget(input, npParseShopReturnReceiptKey);
+  const receipt = await npReadShopReturnForReceipt(target.orderId, target);
+  return { siteId: target.siteId, key: target.key, ...receipt };
+}
+
+async function receiveReturn(
+  runtime: NpShopRuntime,
+  input: unknown,
+  staffUserId: string,
+): Promise<NpShopReturnReceiptResult> {
+  if (
+    !hasKeys(input, ["siteId", "key", "revision", "allUnitsReceived", "operatorNote"]) ||
+    input.allUnitsReceived !== true
+  )
+    throw new NpValidationError(invalidMessage, []);
+  const target = returnTarget(input, npParseShopReturnReceiptKey);
+  const payload = npRequireShopReturnReceiveInput({
+    row: { id: target.orderId, returnRevision: input.revision },
+    values: { operatorNote: input.operatorNote },
+  });
+  const { revision, status, inventoryOutcome } = await npReceiveShopReturn(
+    runtime,
+    payload,
+    staffUserId,
+    target,
+  );
+  if (status !== "received" || inventoryOutcome === "pending")
+    throw new Error("Unexpected return receipt.");
+  return { siteId: target.siteId, key: target.key, revision, status, inventoryOutcome };
 }
 
 function staffAction<T>(
@@ -320,5 +360,9 @@ export function createShopCheckActions(runtime: NpShopRuntime) {
     ),
     [npShopReturnReviewActions.review]: staffAction(reviewReturn),
     [npShopReturnReviewActions.decide]: staffAction(decideReturn),
+    [npShopReturnReceiptActions.review]: staffAction(reviewReturnReceipt),
+    [npShopReturnReceiptActions.receive]: staffAction((input, staffUserId) =>
+      receiveReturn(runtime, input, staffUserId),
+    ),
   };
 }

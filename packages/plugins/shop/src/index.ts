@@ -8,6 +8,7 @@ import {
 import {
   npShopNotificationRetryActions,
   npShopOperationsRecipe,
+  npShopReturnReceiptActions,
   npShopReturnReviewActions,
 } from "@nexpress/core/agent-contract";
 import { registerNotificationKind } from "@nexpress/core/community";
@@ -2029,6 +2030,7 @@ export function createShop(options: NpShopOptions = {}) {
           followUpActionIds: [
             ...Object.values(npShopNotificationRetryActions),
             ...Object.values(npShopReturnReviewActions),
+            ...Object.values(npShopReturnReceiptActions),
           ],
         },
       ],

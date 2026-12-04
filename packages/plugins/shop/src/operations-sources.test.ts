@@ -68,6 +68,7 @@ describe("Shop operations observations", () => {
       id,
       orderId,
       status: "requested",
+      inventoryOutcome: "pending",
       requestedAt: start,
       updatedAt: start,
       decidedAt: null,
@@ -98,6 +99,39 @@ describe("Shop operations observations", () => {
       }),
     ]);
     expect(JSON.stringify(approved)).not.toContain("private");
+    for (const [inventoryOutcome, evidence] of [
+      ["restocked", "restored the tracked units"],
+      ["not-required", "No units required"],
+      ["manual-required", "manual reconciliation"],
+    ] as const) {
+      const received = returnFacts(
+        {
+          ...request,
+          status: "received",
+          inventoryOutcome,
+          decidedAt: decision,
+          receivedAt: decision,
+          updatedAt: decision,
+        },
+        settings,
+        now,
+      );
+      expect(received.find((fact) => fact.key === approved[1].key)).toMatchObject({
+        outcome: "resolved",
+        evidence: expect.stringContaining(evidence),
+      });
+      const open = received.filter((fact) => fact.outcome === "open");
+      expect(open).toEqual(
+        inventoryOutcome === "manual-required"
+          ? [
+              expect.objectContaining({
+                key: `return:${orderId}:${id}:inventory`,
+                priority: "urgent",
+              }),
+            ]
+          : [],
+      );
+    }
     expect(
       returnFacts(
         { ...request, status: "cancelled", decidedAt: decision, updatedAt: decision },

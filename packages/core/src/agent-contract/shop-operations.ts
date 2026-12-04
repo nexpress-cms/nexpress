@@ -91,6 +91,13 @@ export const npShopReturnReviewActions = {
   decide: "decideOperationsReturn",
 } as const;
 
+export const npShopReturnReceiptActions = {
+  review: "reviewOperationsReturnReceipt",
+  receive: "receiveOperationsReturn",
+} as const;
+
+export const npShopReturnReceiptLimits = { maximumLines: 100 } as const;
+
 export const npShopReturnReviewReasons = [
   "damaged",
   "defective",
@@ -118,14 +125,36 @@ export interface NpShopReturnDecisionResult {
   status: "approved" | "rejected";
 }
 
-export function npParseShopReturnReviewKey(
+export interface NpShopReturnReceiptReview {
+  siteId: string;
+  key: string;
+  revision: number;
+  lines: {
+    lineKey: string;
+    productName: string;
+    variantName: string | null;
+    variantSku: string | null;
+    quantity: number;
+  }[];
+}
+
+export interface NpShopReturnReceiptResult {
+  siteId: string;
+  key: string;
+  revision: number;
+  status: "received";
+  inventoryOutcome: "restocked" | "not-required" | "manual-required";
+}
+
+function parseReturnKey(
   key: unknown,
+  expectedStage: "review" | "receipt",
 ): { orderId: string; returnId: string } | null {
   if (typeof key !== "string" || key.length > 200) return null;
   const [prefix, orderId, returnId, stage, extra] = key.split(":");
   if (
     prefix !== "return" ||
-    stage !== "review" ||
+    stage !== expectedStage ||
     extra !== undefined ||
     !orderId ||
     !shopUuid.test(orderId) ||
@@ -134,6 +163,59 @@ export function npParseShopReturnReviewKey(
   )
     return null;
   return { orderId, returnId };
+}
+
+export function npParseShopReturnReviewKey(key: unknown) {
+  return parseReturnKey(key, "review");
+}
+
+export function npParseShopReturnReceiptKey(key: unknown) {
+  return parseReturnKey(key, "receipt");
+}
+
+// Match the immutable order's snapshot limits, including older orders.
+function snapshotText(value: unknown, max: number): value is string {
+  return (
+    typeof value === "string" && value.length > 0 && value.length <= max && value.trim() === value
+  );
+}
+
+function isReceiptLine(value: unknown): value is NpShopReturnReceiptReview["lines"][number] {
+  return (
+    record(value, ["lineKey", "productName", "variantName", "variantSku", "quantity"]) &&
+    snapshotText(value.lineKey, 300) &&
+    snapshotText(value.productName, 200) &&
+    (value.variantName === null || snapshotText(value.variantName, 120)) &&
+    (value.variantSku === null || snapshotText(value.variantSku, 80)) &&
+    integer(value.quantity, 1)
+  );
+}
+
+export function npIsShopReturnReceiptReview(value: unknown): value is NpShopReturnReceiptReview {
+  return (
+    record(value, ["siteId", "key", "revision", "lines"]) &&
+    npIsCanonicalSiteId(value.siteId) &&
+    npParseShopReturnReceiptKey(value.key) !== null &&
+    integer(value.revision, 1) &&
+    Array.isArray(value.lines) &&
+    value.lines.length >= 1 &&
+    value.lines.length <= npShopReturnReceiptLimits.maximumLines &&
+    value.lines.every(isReceiptLine) &&
+    new Set(value.lines.map((line) => line.lineKey)).size === value.lines.length
+  );
+}
+
+export function npIsShopReturnReceiptResult(value: unknown): value is NpShopReturnReceiptResult {
+  return (
+    record(value, ["siteId", "key", "revision", "status", "inventoryOutcome"]) &&
+    npIsCanonicalSiteId(value.siteId) &&
+    npParseShopReturnReceiptKey(value.key) !== null &&
+    integer(value.revision, 1) &&
+    value.status === "received" &&
+    (value.inventoryOutcome === "restocked" ||
+      value.inventoryOutcome === "not-required" ||
+      value.inventoryOutcome === "manual-required")
+  );
 }
 
 export function npIsShopReturnReview(value: unknown): value is NpShopReturnReview {

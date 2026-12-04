@@ -11,6 +11,7 @@ import {
   npIsShopReturnReview,
   npShopOperationsRecipe as recipe,
   npShopReturnReviewActions as reviewActions,
+  npShopReturnReceiptActions as receiptActions,
 } from "@nexpress/core/agent-contract";
 import { loadPlugins, resetPlugins } from "@nexpress/core/bootstrap";
 import {
@@ -457,6 +458,88 @@ async function payPendingOrder(
       {} as never,
     ),
   );
+}
+
+async function setupShopReturnCheck() {
+  const siteId = "default";
+  const staff = {
+    kind: "staff",
+    userId: (await seedUser({ email: "return-review@example.com" })).userId,
+  } as const;
+  const shop = createShop({
+    payment: {
+      adapter: {
+        id: "test-pay",
+        verifyWebhook: ({ rawBody }) =>
+          npRequireShopPaymentEvent(JSON.parse(new TextDecoder().decode(rawBody))),
+      },
+    },
+  });
+  resetPlugins();
+  onTestFinished(resetPlugins);
+  await loadPlugins([shop.plugin]);
+  const dispatch = (
+    id: string,
+    input?: unknown,
+    caller: Parameters<typeof dispatchPluginAction>[3] = staff,
+  ) => withCurrentSite(siteId, () => dispatchPluginAction("shop", id, input, caller));
+  async function requestReturn(
+    quantity: number,
+    detail: string,
+    line: { variantSku: string | null; quantity: number } = { variantSku: null, quantity },
+  ) {
+    const orderId = randomUUID();
+    const owner = await createPendingOrder(
+      { orderId, draftId: randomUUID(), intentId: randomUUID() },
+      "shop-customer@example.invalid",
+      line,
+    );
+    expect(
+      await payPendingOrder(shop, {
+        orderId,
+        eventId: `pay_${orderId}`,
+        paymentReference: `payment_${orderId}`,
+        amountMinor: line.quantity * 25_000,
+      }),
+    ).toMatchObject({ status: 200, body: { receipt: { outcome: "paid" } } });
+    expect(
+      await dispatch("shipFulfillment", {
+        row: { id: orderId, fulfillmentRevision: 1 },
+        values: { carrier: "Parcel Co", trackingNumber: "TEST-TRACK", operatorNote: "" },
+      }),
+    ).toMatchObject({ ok: true });
+    const shipped = await orderCall("GET", { ...owner, orderId });
+    const order = npRequireShopOrder((shipped.body as { order: unknown }).order);
+    const requested = await returnCall("POST", {
+      ...owner,
+      body: {
+        orderId,
+        expectedOrderRevision: order.revision,
+        lines: [{ lineKey: order.lines[0]!.key, quantity }],
+        reason: "defective",
+        detail,
+      },
+    });
+    expect(requested.status).toBe(200);
+    const item = npRequireShopReturn((requested.body as { returnRequest: unknown }).returnRequest);
+    return { orderId, id: item.id, key: `return:${orderId}:${item.id}:review`, detail, quantity };
+  }
+  async function enableCheck() {
+    const checkState = async (id: string, input?: unknown) => {
+      const result = await dispatch(id, input);
+      if (!result.ok || !npIsShopCheckState(result.data))
+        throw new Error("Expected Shop check state");
+      return result.data;
+    };
+    const initial = await checkState(recipe.read);
+    const { revision } = await checkState(recipe.configure, {
+      siteId,
+      revision: initial.revision,
+      settings: { ...initial.settings, enabled: true },
+    });
+    return (sequence: number) => checkState(recipe.run, { siteId, revision, sequence });
+  }
+  return { siteId, staff, dispatch, requestReturn, enableCheck };
 }
 
 describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
@@ -6783,85 +6866,13 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
 
   it("reviews and decides exact returns from the Shop operations check", async () => {
     const db = await getTestDb();
-    const siteId = "default";
-    const staff = {
-      kind: "staff",
-      userId: (await seedUser({ email: "return-review@example.com" })).userId,
-    } as const;
+    const { siteId, staff, dispatch, requestReturn, enableCheck } = await setupShopReturnCheck();
     const colleague = { kind: "staff", userId: (await seedUser()).userId } as const;
-    const shop = createShop({
-      payment: {
-        adapter: {
-          id: "test-pay",
-          verifyWebhook: ({ rawBody }) =>
-            npRequireShopPaymentEvent(JSON.parse(new TextDecoder().decode(rawBody))),
-        },
-      },
-    });
-    resetPlugins();
-    onTestFinished(resetPlugins);
-    await loadPlugins([shop.plugin]);
-    const dispatch = (
-      id: string,
-      input?: unknown,
-      caller: Parameters<typeof dispatchPluginAction>[3] = staff,
-    ) => withCurrentSite(siteId, () => dispatchPluginAction("shop", id, input, caller));
-    async function requestReturn(quantity: number, detail: string) {
-      const orderId = randomUUID();
-      const owner = await createPendingOrder(
-        { orderId, draftId: randomUUID(), intentId: randomUUID() },
-        "shop-customer@example.invalid",
-        { variantSku: null, quantity },
-      );
-      expect(
-        await payPendingOrder(shop, {
-          orderId,
-          eventId: `pay_${orderId}`,
-          paymentReference: `payment_${orderId}`,
-          amountMinor: quantity * 25_000,
-        }),
-      ).toMatchObject({ status: 200, body: { receipt: { outcome: "paid" } } });
-      expect(
-        await dispatch("shipFulfillment", {
-          row: { id: orderId, fulfillmentRevision: 1 },
-          values: { carrier: "Parcel Co", trackingNumber: "TEST-TRACK", operatorNote: "" },
-        }),
-      ).toMatchObject({ ok: true });
-      const shipped = await orderCall("GET", { ...owner, orderId });
-      const order = npRequireShopOrder((shipped.body as { order: unknown }).order);
-      const requested = await returnCall("POST", {
-        ...owner,
-        body: {
-          orderId,
-          expectedOrderRevision: order.revision,
-          lines: [{ lineKey: order.lines[0]!.key, quantity }],
-          reason: "defective",
-          detail,
-        },
-      });
-      expect(requested.status).toBe(200);
-      const item = npRequireShopReturn(
-        (requested.body as { returnRequest: unknown }).returnRequest,
-      );
-      return { orderId, id: item.id, key: `return:${orderId}:${item.id}:review`, detail, quantity };
-    }
     const approved = await requestReturn(2, "Both handles are chipped");
     const rejected = await requestReturn(1, "Glaze looks uneven");
     const untouched = await requestReturn(1, "Box arrived dented");
 
-    const checkState = async (id: string, input?: unknown) => {
-      const result = await dispatch(id, input);
-      if (!result.ok || !npIsShopCheckState(result.data))
-        throw new Error("Expected Shop check state");
-      return result.data;
-    };
-    const initial = await checkState(recipe.read);
-    const { revision } = await checkState(recipe.configure, {
-      siteId,
-      revision: initial.revision,
-      settings: { ...initial.settings, enabled: true },
-    });
-    const check = (sequence: number) => checkState(recipe.run, { siteId, revision, sequence });
+    const check = await enableCheck();
     const first = await check(0);
     expect(
       first.report?.items
@@ -7000,6 +7011,174 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
         .sort()
         .map((key) => ({ key })),
     );
+  });
+
+  it("receives exact approved return lines from the Shop operations check", async () => {
+    const db = await getTestDb();
+    const { siteId, dispatch, requestReturn, enableCheck } = await setupShopReturnCheck();
+    await db.insert(shopProductsVariantsTable).values([
+      { parentId: productId, order: 0, name: "Red", sku: "CUP-RED", stockQuantity: 5 },
+      { parentId: productId, order: 1, name: "Blue", sku: "CUP-BLUE", stockQuantity: 3 },
+    ]);
+    async function approvedReceipt(sku: string, purchased: number, returning: number) {
+      const item = await requestReturn(returning, "Inspect returned cup", {
+        variantSku: sku,
+        quantity: purchased,
+      });
+      expect(
+        await dispatch(reviewActions.decide, {
+          siteId,
+          key: item.key,
+          revision: 1,
+          decision: "approve",
+          operatorNote: null,
+        }),
+      ).toMatchObject({ ok: true });
+      return {
+        siteId,
+        key: `return:${item.orderId}:${item.id}:receipt`,
+        orderId: item.orderId,
+        id: item.id,
+      };
+    }
+
+    const red = await approvedReceipt("CUP-RED", 3, 2);
+    const check = await enableCheck();
+    const first = await check(0);
+    expect(first.report?.items).toContainEqual(
+      expect.objectContaining({ key: red.key, status: "new" }),
+    );
+    const blue = await approvedReceipt("CUP-BLUE", 1, 1);
+    await db
+      .update(shopProductsTable)
+      .set({ name: "New catalog title" })
+      .where(eq(shopProductsTable.id, productId));
+    await db
+      .update(shopProductsVariantsTable)
+      .set({ sku: "CUP-AZURE" })
+      .where(eq(shopProductsVariantsTable.sku, "CUP-BLUE"));
+
+    const target = { siteId, key: red.key };
+    expect(await dispatch(receiptActions.review, target)).toEqual({
+      ok: true,
+      data: {
+        ...target,
+        revision: 2,
+        lines: [
+          {
+            lineKey: `${productId}:CUP-RED`,
+            productName: "Everyday cup",
+            variantName: "Red",
+            variantSku: "CUP-RED",
+            quantity: 2,
+          },
+        ],
+      },
+    });
+    const plugin = { kind: "plugin", pluginId: "other" } as const;
+    const mismatched = `return:${blue.orderId}:${red.id}:receipt`;
+    expect((await dispatch(receiptActions.review, target, plugin)).ok).toBe(false);
+    for (const invalid of [
+      { ...target, key: mismatched },
+      { ...target, siteId: "other-shop" },
+    ])
+      expect((await dispatch(receiptActions.review, invalid)).ok).toBe(false);
+
+    const confirmed = {
+      ...target,
+      revision: 2,
+      operatorNote: "Inspected on arrival",
+      allUnitsReceived: true,
+    };
+    expect((await dispatch(receiptActions.receive, confirmed, plugin)).ok).toBe(false);
+    for (const invalid of [
+      { ...confirmed, siteId: "other-shop" },
+      { ...confirmed, key: mismatched },
+      { ...confirmed, revision: 1 },
+      { ...target, revision: 2, operatorNote: null },
+      { ...confirmed, allUnitsReceived: false },
+    ])
+      expect((await dispatch(receiptActions.receive, invalid)).ok).toBe(false);
+    const competing = await Promise.all([
+      dispatch(receiptActions.receive, confirmed),
+      dispatch(receiptActions.receive, confirmed),
+    ]);
+    expect(competing.filter((result) => result.ok).map((result) => result.data)).toEqual([
+      { ...target, revision: 3, status: "received", inventoryOutcome: "restocked" },
+    ]);
+    expect(
+      await db.$count(
+        npAuditEvents,
+        and(
+          eq(npAuditEvents.action, "shop.return.receive"),
+          eq(npAuditEvents.targetId, red.orderId),
+        ),
+      ),
+    ).toBe(1);
+    expect(
+      await db.$count(
+        npPluginStorage,
+        eq(npPluginStorage.key, `order-notification:${red.orderId}:return.received`),
+      ),
+    ).toBe(1);
+
+    const blueTarget = { siteId, key: blue.key };
+    expect(await dispatch(receiptActions.review, blueTarget)).toMatchObject({
+      ok: true,
+      data: {
+        ...blueTarget,
+        revision: 2,
+        lines: [
+          { productName: "Everyday cup", variantName: "Blue", variantSku: "CUP-BLUE", quantity: 1 },
+        ],
+      },
+    });
+    expect(await dispatch(receiptActions.receive, { ...confirmed, ...blueTarget })).toMatchObject({
+      ok: true,
+      data: { ...blueTarget, revision: 3, status: "received", inventoryOutcome: "manual-required" },
+    });
+    expect((await dispatch(receiptActions.review, blueTarget)).ok).toBe(false);
+    expect(
+      (await dispatch(receiptActions.receive, { ...confirmed, ...blueTarget, revision: 3 })).ok,
+    ).toBe(false);
+    expect(
+      await db
+        .select({
+          sku: shopProductsVariantsTable.sku,
+          stock: shopProductsVariantsTable.stockQuantity,
+        })
+        .from(shopProductsVariantsTable)
+        .orderBy(shopProductsVariantsTable.order),
+    ).toEqual([
+      { sku: "CUP-RED", stock: 4 },
+      { sku: "CUP-AZURE", stock: 2 },
+    ]);
+    expect(
+      await db.$count(
+        npPluginStorage,
+        and(
+          like(npPluginStorage.key, "order:%"),
+          sql`${npPluginStorage.value}->>'status' = 'paid'`,
+        ),
+      ),
+    ).toBe(2);
+    expect(await db.$count(npPluginStorage, like(npPluginStorage.key, "refund:%"))).toBe(0);
+    const manualKey = `return:${blue.orderId}:${blue.id}:inventory`;
+    const second = await check(1);
+    const third = await check(2);
+    expect(second.report?.items).toContainEqual(
+      expect.objectContaining({ key: red.key, status: "resolved" }),
+    );
+    for (const [state, status] of [
+      [second, "new"],
+      [third, "ongoing"],
+    ] as const) {
+      expect(state.report?.items).toContainEqual(
+        expect.objectContaining({ key: manualKey, priority: "urgent", status }),
+      );
+      expect(JSON.stringify(state.report)).not.toContain(confirmed.operatorNote);
+    }
+    expect((await dispatch(receiptActions.review, { siteId, key: manualKey })).ok).toBe(false);
   });
 
   it("runs owner-scoped item returns through audited receipt and atomic inventory restoration", async () => {
