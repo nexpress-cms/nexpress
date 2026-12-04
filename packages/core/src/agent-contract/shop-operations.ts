@@ -22,7 +22,7 @@ export const npShopNotificationRetryActions = {
 } as const;
 
 type NotificationChannel = "inbox" | "email";
-const notificationUuid = new RegExp(npAuthUuidPattern, "u");
+const shopUuid = new RegExp(npAuthUuidPattern, "u");
 
 export interface NpShopNotificationRetryReview {
   siteId: string;
@@ -44,9 +44,9 @@ export function npParseShopNotificationCheckKey(key: unknown): {
     prefix !== "notification" ||
     extra !== undefined ||
     !orderId ||
-    !notificationUuid.test(orderId) ||
+    !shopUuid.test(orderId) ||
     !eventId ||
-    !notificationUuid.test(eventId) ||
+    !shopUuid.test(eventId) ||
     !kind ||
     !/^[a-z][a-z-]*\.[a-z][a-z-]*$/u.test(kind) ||
     (channel !== "inbox" && channel !== "email")
@@ -83,6 +83,82 @@ export function npIsShopNotificationRetryQueued(
     npIsCanonicalSiteId(value.siteId) &&
     npParseShopNotificationCheckKey(value.key) !== null &&
     value.queued === true
+  );
+}
+
+export const npShopReturnReviewActions = {
+  review: "reviewOperationsReturn",
+  decide: "decideOperationsReturn",
+} as const;
+
+export const npShopReturnReviewReasons = [
+  "damaged",
+  "defective",
+  "wrong-item",
+  "changed-mind",
+  "other",
+] as const;
+
+export const npShopReturnReviewLimits = { detailLength: 500, operatorNoteLength: 500 } as const;
+
+/** Customer detail is available only in the live staff review. */
+export interface NpShopReturnReview {
+  siteId: string;
+  key: string;
+  revision: number;
+  reason: (typeof npShopReturnReviewReasons)[number];
+  detail: string | null;
+  units: number;
+}
+
+export interface NpShopReturnDecisionResult {
+  siteId: string;
+  key: string;
+  revision: number;
+  status: "approved" | "rejected";
+}
+
+export function npParseShopReturnReviewKey(
+  key: unknown,
+): { orderId: string; returnId: string } | null {
+  if (typeof key !== "string" || key.length > 200) return null;
+  const [prefix, orderId, returnId, stage, extra] = key.split(":");
+  if (
+    prefix !== "return" ||
+    stage !== "review" ||
+    extra !== undefined ||
+    !orderId ||
+    !shopUuid.test(orderId) ||
+    !returnId ||
+    !shopUuid.test(returnId)
+  )
+    return null;
+  return { orderId, returnId };
+}
+
+export function npIsShopReturnReview(value: unknown): value is NpShopReturnReview {
+  return (
+    record(value, ["siteId", "key", "revision", "reason", "detail", "units"]) &&
+    npIsCanonicalSiteId(value.siteId) &&
+    npParseShopReturnReviewKey(value.key) !== null &&
+    integer(value.revision, 1) &&
+    npShopReturnReviewReasons.some((reason) => reason === value.reason) &&
+    (value.detail === null ||
+      (typeof value.detail === "string" &&
+        value.detail.length > 0 &&
+        value.detail.length <= npShopReturnReviewLimits.detailLength &&
+        value.detail.trim() === value.detail)) &&
+    integer(value.units, 1)
+  );
+}
+
+export function npIsShopReturnDecisionResult(value: unknown): value is NpShopReturnDecisionResult {
+  return (
+    record(value, ["siteId", "key", "revision", "status"]) &&
+    npIsCanonicalSiteId(value.siteId) &&
+    npParseShopReturnReviewKey(value.key) !== null &&
+    integer(value.revision, 1) &&
+    (value.status === "approved" || value.status === "rejected")
   );
 }
 

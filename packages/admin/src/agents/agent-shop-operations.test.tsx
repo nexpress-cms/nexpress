@@ -116,3 +116,49 @@ it("offers a separate live review only for a current urgent notification when st
   expect(html).not.toContain("Queue retry");
   expect(renderToStaticMarkup(<ShopCheckResults report={report} />)).not.toContain("Review retry");
 });
+
+it("offers decisions only for installed, open staff review stages, including those below the urgency threshold", () => {
+  const orderId = "12345678-1234-4123-8123-123456789abc";
+  const checkedAt = "2026-12-04T08:00:00.000Z";
+  function item(
+    suffix: number,
+    status: NpShopCheckReport["items"][number]["status"],
+    stage: "review" | "receipt" = "review",
+  ): NpShopCheckReport["items"][number] {
+    const returnId = `12345678-1234-4123-8123-123456789ab${suffix}`;
+    return {
+      source: "returns",
+      key: `return:${orderId}:${returnId}:${stage}`,
+      label: returnId,
+      status,
+      priority: "watch",
+      evidence: "Waiting for staff review.",
+      nextAction: "Review this request.",
+      href: "/admin/plugins/shop#shop-returns",
+      firstSeenAt: checkedAt,
+      observedAt: checkedAt,
+    };
+  }
+  const report: NpShopCheckReport = {
+    sequence: 3,
+    checkedAt,
+    coverage: { inventory: "complete", returns: "partial", notifications: "complete" },
+    items: [
+      item(1, "new"),
+      item(2, "ongoing"),
+      item(3, "unconfirmed"),
+      item(4, "resolved"),
+      item(5, "ongoing", "receipt"),
+    ],
+  };
+  const html = renderToStaticMarkup(
+    <ShopCheckResults report={report} returnReviewSiteId="default" />,
+  );
+  expect(html.match(/aria-haspopup="dialog"/g)).toHaveLength(2);
+  for (const { label } of report.items.slice(0, 2)) {
+    expect(html).toContain(`Review return ${label} on order ${orderId}`);
+  }
+  expect(renderToStaticMarkup(<ShopCheckResults report={report} />)).not.toContain(
+    'aria-haspopup="dialog"',
+  );
+});

@@ -6,6 +6,7 @@ import {
 import {
   npShopOperationsRecipe,
   npShopNotificationRetryActions,
+  npShopReturnReviewActions,
 } from "@nexpress/core/agent-contract";
 
 import { ensureFor } from "../../../../lib/init-core";
@@ -28,9 +29,10 @@ export async function getShopOperationsRecipeAvailability() {
   );
   if (![read, configure, run].every((id) => actions.has(id)) || !(await isPluginEnabled("shop")))
     return null;
+  const hasFollowUps = (ids: string[]) =>
+    ids.every((id) => actions.has(id) && declared.followUpActionIds?.includes(id));
   return {
-    notificationRetryAvailable: Object.values(npShopNotificationRetryActions).every(
-      (id) => actions.has(id) && declared.followUpActionIds?.includes(id),
-    ),
+    notificationRetryAvailable: hasFollowUps(Object.values(npShopNotificationRetryActions)),
+    returnReviewAvailable: hasFollowUps(Object.values(npShopReturnReviewActions)),
   };
 }

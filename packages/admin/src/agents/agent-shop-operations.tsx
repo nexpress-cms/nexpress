@@ -16,7 +16,9 @@ import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
 import { AgentStudioApiError } from "./agent-studio-api.js";
 import { AgentStudioFrame } from "./agent-studio-frame.js";
-import { postShopStaffAction, ShopNotificationRetry } from "./shop-notification-retry.js";
+import { ShopNotificationRetry } from "./shop-notification-retry.js";
+import { ShopReturnReview } from "./shop-return-review.js";
+import { postShopStaffAction } from "./shop-staff-review.js";
 
 const recipe = npShopOperationsRecipe;
 type Operation = "read" | "configure" | "run";
@@ -129,9 +131,11 @@ function CheckTime({ value }: { value: string }) {
 export function ShopCheckResults({
   report,
   notificationRetrySiteId,
+  returnReviewSiteId,
 }: {
   report: NpShopCheckReport;
   notificationRetrySiteId?: string;
+  returnReviewSiteId?: string;
 }) {
   const [queuedKeys, setQueuedKeys] = React.useState<string[]>([]);
   const complete = recipe.sources.every((source) => report.coverage[source] === "complete");
@@ -243,6 +247,11 @@ export function ShopCheckResults({
                           onQueued={(key) => setQueuedKeys((keys) => [...keys, key])}
                         />
                       )}
+                    {returnReviewSiteId &&
+                      item.source === "returns" &&
+                      (item.status === "new" || item.status === "ongoing") && (
+                        <ShopReturnReview siteId={returnReviewSiteId} itemKey={item.key} />
+                      )}
                   </li>
                 ))}
               </ul>
@@ -256,9 +265,11 @@ export function ShopCheckResults({
 export function AgentShopOperationsView({
   siteId,
   notificationRetryAvailable = false,
+  returnReviewAvailable = false,
 }: {
   siteId: string;
   notificationRetryAvailable?: boolean;
+  returnReviewAvailable?: boolean;
 }) {
   const [state, setState] = React.useState<NpShopCheckState | null>(null);
   const [pending, setPending] = React.useState<Operation | null>("read");
@@ -377,6 +388,7 @@ export function AgentShopOperationsView({
               key={`${siteId}:${state.report.sequence}`}
               report={state.report}
               notificationRetrySiteId={notificationRetryAvailable ? siteId : undefined}
+              returnReviewSiteId={returnReviewAvailable ? siteId : undefined}
             />
           ) : (
             <p className="text-sm">No check has been recorded yet.</p>
