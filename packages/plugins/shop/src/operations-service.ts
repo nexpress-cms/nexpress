@@ -1,6 +1,8 @@
 import {
   npIsShopCheckSettings,
   npIsShopCheckState,
+  npIsShopReplenishmentPlan,
+  npShopReplenishmentPlanAction,
   npParseShopReturnReceiptKey,
   npParseShopReturnInventoryKey,
   npShopReturnInventoryActions,
@@ -163,6 +165,52 @@ export async function configureShopCheck(input: unknown): Promise<NpShopCheckSta
     }
     if (revision !== current.revision) throw new NpConflictError(refreshMessage);
     const state: NpShopCheckState = { ...current, settings, revision: revision + 1 };
+    await tx
+      .update(npPluginStorage)
+      .set({ value: state, updatedAt: new Date() })
+      .where(stateRow(siteId));
+    return state;
+  });
+}
+
+async function saveReplenishmentPlan(input: unknown): Promise<NpShopCheckState> {
+  if (
+    !hasKeys(input, ["siteId", "revision", "sequence", "key", "plan"]) ||
+    !counter(input.revision) ||
+    !counter(input.sequence) ||
+    typeof input.key !== "string" ||
+    !npIsShopReplenishmentPlan(input.plan)
+  )
+    throw new NpValidationError("Invalid inventory replenishment plan.", []);
+
+  const siteId = await requireSiteId();
+  if (input.siteId !== siteId) throw new NpConflictError(refreshMessage);
+  const { key, plan, revision, sequence } = input;
+  return getDb().transaction(async (tx) => {
+    const [row] = await tx
+      .select({ value: npPluginStorage.value, expiresAt: npPluginStorage.expiresAt })
+      .from(npPluginStorage)
+      .where(stateRow(siteId))
+      .for("update");
+    const state = storedState(siteId, row);
+    const { report } = state;
+    if (!state.settings.enabled || !report || report.sequence !== sequence)
+      throw new NpConflictError(refreshMessage);
+    const item = report.items.find((item) => item.source === "inventory" && item.key === key);
+    if (!item || (item.status !== "new" && item.status !== "ongoing"))
+      throw new NpConflictError(refreshMessage);
+    if (
+      item.replenishmentPlan?.quantity === plan.quantity &&
+      item.replenishmentPlan.expectedDate === plan.expectedDate &&
+      (state.revision === revision || state.revision === revision + 1)
+    )
+      return state;
+    if (state.revision !== revision) throw new NpConflictError(refreshMessage);
+
+    // The check's CAS uses this revision too, so a concurrent check cannot discard a staff edit.
+    item.replenishmentPlan = plan;
+    item.nextAction = "Recheck stock and the expected arrival at the next store check.";
+    state.revision += 1;
     await tx
       .update(npPluginStorage)
       .set({ value: state, updatedAt: new Date() })
@@ -395,6 +443,7 @@ export function createShopCheckActions(runtime: NpShopRuntime) {
     [npShopOperationsRecipe.run]: staffAction((input, _staffUserId, ctx) =>
       runShopCheck(runtime, ctx, input),
     ),
+    [npShopReplenishmentPlanAction]: staffAction(saveReplenishmentPlan),
     [npShopReturnReviewActions.review]: staffAction(reviewReturn),
     [npShopReturnReviewActions.decide]: staffAction(decideReturn),
     [npShopReturnReceiptActions.review]: staffAction(reviewReturnReceipt),

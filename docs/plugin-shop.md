@@ -76,6 +76,16 @@ stockout appears at the top of **Needs action** with its quantity and threshold.
 keeps following that SKU even if a partial restock lowers its urgency. Once stock rises
 above the threshold, **Closed since the last check** shows the recovery for one check.
 
+On an open inventory item, staff can record the expected incoming quantity and arrival
+date for that product or option. The next shift sees the saved plan when it opens the
+report. Recording or editing a plan leaves stock on hand unchanged. On each check, Shop
+compares actual stock with the product threshold. If the arrival date has passed and
+stock is still at or below the threshold, the check asks staff to confirm receipt and
+recheck stock. Shop uses the store’s configured time zone (UTC when unset) and allows the
+full arrival day. If the item cannot be read, the last plan stays visible under
+**Needs confirmation**. After a confirmed recovery or withdrawal, staff enter a new plan
+if the same item runs low again.
+
 If tracking fills up, the coverage summary shows how many additional urgent items the check
 observed for each affected signal. This is a lower bound because a **Partial** source can
 have more items. If a tracked record disappears, expires or cannot be read,

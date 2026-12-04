@@ -8,6 +8,7 @@ import {
 import {
   npShopNotificationRetryActions,
   npShopOperationsRecipe,
+  npShopReplenishmentPlanAction,
   npShopReturnReceiptActions,
   npShopReturnInventoryActions,
   npShopReturnReviewActions,
@@ -2029,6 +2030,7 @@ export function createShop(options: NpShopOptions = {}) {
           configureActionId: npShopOperationsRecipe.configure,
           runActionId: npShopOperationsRecipe.run,
           followUpActionIds: [
+            npShopReplenishmentPlanAction,
             ...Object.values(npShopNotificationRetryActions),
             ...Object.values(npShopReturnReviewActions),
             ...Object.values(npShopReturnReceiptActions),

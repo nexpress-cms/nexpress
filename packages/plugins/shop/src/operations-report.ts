@@ -58,6 +58,7 @@ export function composeShopCheckReport(
         const { outcome, ...observation } = fact;
         carried.push({
           ...observation,
+          ...(item.replenishmentPlan && { replenishmentPlan: item.replenishmentPlan }),
           evidence:
             source === "inventory" &&
             item.priority === "urgent" &&
