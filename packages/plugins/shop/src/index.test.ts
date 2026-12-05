@@ -96,6 +96,7 @@ describe("shop factory", () => {
       { id: "runOperationsCheck", kind: "action" },
       { id: "saveOperationsReplenishmentPlan", kind: "action" },
       { id: "reviewOperationsDispute", kind: "action" },
+      { id: "reviewOperationsDelivery", kind: "action" },
       { id: "reviewOperationsDispatch", kind: "action" },
       { id: "startOperationsDispatch", kind: "action" },
       { id: "reviewOperationsShipment", kind: "action" },

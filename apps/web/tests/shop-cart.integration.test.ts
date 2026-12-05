@@ -13,6 +13,7 @@ import {
   npIsShopDisputeReview,
   npIsShopReturnReview,
   npIsShopReturnInventoryResult,
+  npShopDeliveryReviewActions as deliveryActions,
   npShopDispatchReviewActions as dispatchActions,
   npShopDispatchShipmentActions as shipmentActions,
   npShopDisputeReviewActions as disputeActions,
@@ -46,6 +47,9 @@ import {
   npRequireStoredShopPaymentDispute,
   npShopPaymentDisputeLimits,
   npShopPaymentDisputeStorageKey,
+  npRequireStoredShopTrackingReceipt,
+  npShopTrackingEventDigest,
+  npShopTrackingLimits,
   npShopTrackingReceiptStorageKey,
   npShopTrackingStorageKey,
   readShopShiftReport,
@@ -571,6 +575,17 @@ async function enableShopCheck(siteId: string, userId: string) {
     settings: { ...initial.settings, enabled: true },
   });
   return (sequence: number) => checkState(recipe.run, { siteId, revision, sequence });
+}
+
+function dispatchDeliveryReview(
+  key: string,
+  caller: Parameters<typeof dispatchPluginAction>[3],
+  currentSite = "default",
+  siteId = currentSite,
+) {
+  return withCurrentSite(currentSite, () =>
+    dispatchPluginAction("shop", deliveryActions.review, { siteId, key }, caller),
+  );
 }
 
 async function expectNoDeliveryIssues(siteId: string, userId: string) {
@@ -5800,6 +5815,12 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
       body: { receipt: { outcome: "ignored-stale", trackingStatus: "in-transit" } },
     });
     const deliveryKey = `tracking:${ids.orderId}:${shipmentId}`;
+    const staffCaller = { kind: "staff", userId: staff.userId } as const;
+    async function expectReview(current: { status: string; occurredAt: string } | null) {
+      const result = await dispatchDeliveryReview(deliveryKey, staffCaller);
+      expect(result.ok).toBe(true);
+      expect(result.data).toEqual({ siteId: "default", key: deliveryKey, current });
+    }
     const runCheck = await enableShopCheck("default", staff.userId);
     let sequence = 0;
     async function checkDelivery(expectedCoverage: "complete" | "partial" = "complete") {
@@ -5834,6 +5855,13 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
     expect(ongoing).toMatchObject({ status: "ongoing", firstSeenAt: open?.firstSeenAt });
     await db.insert(npSites).values({ id: "other-shop", name: "Other store" });
     await expectNoDeliveryIssues("other-shop", staff.userId);
+    expect((await dispatchDeliveryReview(deliveryKey, staffCaller, "other-shop")).ok).toBe(false);
+    expect(
+      (await dispatchDeliveryReview(deliveryKey, staffCaller, "default", "other-shop")).ok,
+    ).toBe(false);
+    expect(
+      (await dispatchDeliveryReview(deliveryKey, { kind: "plugin", pluginId: "other" })).ok,
+    ).toBe(false);
 
     const unconfirmed = { status: "unconfirmed", observedAt: ongoing?.observedAt };
     const rowFor = (key: string) =>
@@ -5847,7 +5875,45 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
       .where(rowFor(npShopTrackingReceiptStorageKey("test-carrier", firstExceptionId)))
       .returning();
     expect(await checkDelivery("partial")).toMatchObject(unconfirmed);
+    await expectReview(null);
     await db.insert(npPluginStorage).values(receipt);
+
+    // Fill the recent page in one write with other shipments' well-formed receipts.
+    const verified = npRequireStoredShopTrackingReceipt(receipt.value);
+    const newerReceipts = Array.from({ length: npShopTrackingLimits.adminListSize }, () => {
+      const event = {
+        ...verified.event,
+        eventId: randomUUID(),
+        shipmentId: randomUUID(),
+        orderId: randomUUID(),
+      };
+      return {
+        ...receipt,
+        key: npShopTrackingReceiptStorageKey(verified.providerId, event.eventId),
+        value: { ...verified, event, eventDigest: npShopTrackingEventDigest(event) },
+        updatedAt: new Date(receipt.updatedAt.getTime() + 1_000),
+      };
+    });
+    await db.insert(npPluginStorage).values(newerReceipts);
+    const recent = await withCurrentSite("default", () =>
+      dispatchPluginAction("shop", "recentTrackingEvents", undefined, staffCaller),
+    );
+    expect(recent).toMatchObject({
+      ok: true,
+      data: { rows: { length: npShopTrackingLimits.adminListSize } },
+    });
+    expect(JSON.stringify(recent.data)).not.toContain(shipmentId);
+    await expectReview({ status: "exception", occurredAt });
+    await db.delete(npPluginStorage).where(
+      and(
+        eq(npPluginStorage.pluginId, "shop"),
+        eq(npPluginStorage.siteId, "default"),
+        inArray(
+          npPluginStorage.key,
+          newerReceipts.map((row) => row.key),
+        ),
+      ),
+    );
     const outbound = rowFor(npShopTrackingStorageKey(ids.orderId));
     const [retained] = await db.select().from(npPluginStorage).where(outbound);
     await db
@@ -5857,6 +5923,7 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
       })
       .where(outbound);
     expect(await checkDelivery("partial")).toMatchObject(unconfirmed);
+    await expectReview(null);
     const expired = new Date(Date.now() - 1_000);
     await db
       .update(npPluginStorage)
@@ -5866,15 +5933,30 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
       })
       .where(outbound);
     expect(await checkDelivery("partial")).toMatchObject(unconfirmed);
+    await expectReview(null);
     await db
       .update(npPluginStorage)
       .set({ value: retained.value, expiresAt: retained.expiresAt })
       .where(outbound);
-    await recordMovement("tracking_carrier_resumed", "in-transit", 50);
+    const resumedAt = await recordMovement("tracking_carrier_resumed", "in-transit", 50);
+    await expectReview({ status: "in-transit", occurredAt: resumedAt });
+    const saved = await withCurrentSite("default", () => readShopShiftReport(sequence - 1));
+    expect(saved.checks.at(-1)?.items.find((item) => item.key === deliveryKey)).toMatchObject({
+      ...unconfirmed,
+      evidence: expect.stringContaining(occurredAt),
+    });
     expect(await checkDelivery()).toMatchObject({
       status: "resolved",
       evidence: expect.stringMatching(/resumed.*in-transit/i),
     });
+    await expectReview({ status: "in-transit", occurredAt: resumedAt });
+
+    // A restored earlier exception still has a valid receipt, but predates the saved recovery.
+    const [resumed] = await db.select().from(npPluginStorage).where(outbound);
+    await db.update(npPluginStorage).set({ value: retained.value }).where(outbound);
+    await expectReview(null);
+    await db.update(npPluginStorage).set({ value: resumed.value }).where(outbound);
+
     await recordMovement("tracking_private_exception_2", "exception", 45);
     expect(await checkDelivery()).toMatchObject({ status: "new" });
     await recordMovement("tracking_carrier_out", "out-for-delivery", 40);
@@ -5894,7 +5976,8 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
     });
     await recordMovement("tracking_private_exception_3", "exception", 40);
     expect(await checkDelivery()).toMatchObject({ status: "new" });
-    await recordMovement("tracking_carrier_delivered", "delivered", 30);
+    const deliveredAt = await recordMovement("tracking_carrier_delivered", "delivered", 30);
+    await expectReview({ status: "delivered", occurredAt: deliveredAt });
     expect(await checkDelivery()).toMatchObject({
       status: "resolved",
       evidence: expect.stringMatching(/delivered/i),
@@ -10634,6 +10717,14 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
       body: { receipt: { outcome: "advanced", trackingStatus: "exception" } },
     });
     await expectNoDeliveryIssues("default", staff.userId);
+    expect(
+      (
+        await dispatchDeliveryReview(`tracking:${ids.orderId}:${exchangeBookingRow.bookingId}`, {
+          kind: "staff",
+          userId: staff.userId,
+        })
+      ).ok,
+    ).toBe(false);
     expect(await exchangeWebhook(exchangeTrackingEvent)).toMatchObject({
       status: 200,
       body: {

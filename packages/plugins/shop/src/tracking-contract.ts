@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { npShopDeliveryReviewStatuses } from "@nexpress/core/agent-contract";
 
 export const NP_SHOP_TRACKING_EVENT_CONTRACT = "np.shop-tracking-event.v1" as const;
 export const NP_SHOP_TRACKING_RECEIPT_CONTRACT = "np.shop-tracking-receipt.v1" as const;
@@ -11,12 +12,7 @@ export const NP_SHOP_TRACKING_POLL_RESULT_CONTRACT = "np.shop-tracking-poll-resu
 export const NP_SHOP_TRACKING_POLL_STORAGE_CONTRACT = "np.shop-tracking-poll-storage.v1" as const;
 export const NP_SHOP_TRACKING_POLL_CURSOR_CONTRACT = "np.shop-tracking-poll-cursor.v1" as const;
 
-export const npShopTrackingStatuses = [
-  "in-transit",
-  "out-for-delivery",
-  "delivered",
-  "exception",
-] as const;
+export const npShopTrackingStatuses = npShopDeliveryReviewStatuses;
 export type NpShopTrackingStatus = (typeof npShopTrackingStatuses)[number];
 
 export const npShopTrackingReceiptOutcomes = [
