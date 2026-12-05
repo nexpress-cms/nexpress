@@ -589,15 +589,16 @@ function checkItem(value: unknown, checkedAt: string): value is NpShopCheckItem 
 }
 
 export function npIsShopCheckState(value: unknown): value is NpShopCheckState {
-  if (
-    !record(value, ["siteId", "revision", "settings", "report"]) ||
-    !npIsCanonicalSiteId(value.siteId) ||
-    !integer(value.revision, 0) ||
-    !npIsShopCheckSettings(value.settings)
-  )
-    return false;
-  const report = value.report;
-  if (report === null) return true;
+  return (
+    record(value, ["siteId", "revision", "settings", "report"]) &&
+    npIsCanonicalSiteId(value.siteId) &&
+    integer(value.revision, 0) &&
+    npIsShopCheckSettings(value.settings) &&
+    (value.report === null || npIsShopCheckReport(value.report))
+  );
+}
+
+export function npIsShopCheckReport(report: unknown): report is NpShopCheckReport {
   if (
     !record(report, ["sequence", "checkedAt", "coverage", "items"], ["untrackedUrgent"]) ||
     !integer(report.sequence, 1) ||

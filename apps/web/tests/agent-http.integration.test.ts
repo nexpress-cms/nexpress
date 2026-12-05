@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import {
   createSite,
+  dispatchPluginAction,
   grantSiteMembership,
   npAgentActions,
   npAgentInvocations,
@@ -13,6 +14,7 @@ import {
   npSessions,
   npSiteMemberships,
   npUsers,
+  withCurrentSite,
 } from "@nexpress/core";
 import {
   createAgentCapabilityAdmissionServiceV1,
@@ -20,9 +22,22 @@ import {
   createAgentHttpGatewayV1,
   createAgentOauthServiceV1,
   createAgentReadCapabilityRegistryV1,
+  createAgentStudioServerRuntimeV1,
+  resetAgentStudioServerRuntimeV1,
+  setAgentStudioServerRuntimeV1,
   type NpAgentReadCapabilityExecutorsV1,
 } from "@nexpress/core/agents";
-import type { NpAgentGatewaySettingsV1, NpAgentScope } from "@nexpress/core/agent-contract";
+import { loadPlugins, resetPlugins } from "@nexpress/core/bootstrap";
+import { npPluginStorage, npSitePlugins } from "@nexpress/core/db";
+import { readShopShiftReport, shopPlugin } from "@nexpress/plugin-shop";
+import { POST as invokeAgent } from "@/app/api/agent/v1/invocations/route";
+import {
+  npIsShopCheckState,
+  npShopOperationsRecipe,
+  type NpAgentGatewaySettingsV1,
+  type NpAgentScope,
+} from "@nexpress/core/agent-contract";
+import { fulfillment } from "./shop-fulfillment-fixture.js";
 
 import {
   closeTestDb,
@@ -44,7 +59,10 @@ const invocation = {
   arguments: { input: {}, idempotencyKey: null },
 };
 
-async function fixture(scopes: NpAgentScope[] = ["site:read"]) {
+async function fixture(
+  scopes: NpAgentScope[] = ["site:read"],
+  shop?: NpAgentReadCapabilityExecutorsV1["shop.shiftReport"],
+) {
   const seeded = await seedUser({ role: "admin" });
   await createSite({ id: siteId, name: "Agent HTTP" });
   await createSite({ id: otherSiteId, name: "Other tenant" });
@@ -101,6 +119,7 @@ async function fixture(scopes: NpAgentScope[] = ["site:read"]) {
   const issued = await token("agent-http");
   let calls = 0;
   const executors: NpAgentReadCapabilityExecutorsV1 = {
+    ...(shop && { "shop.shiftReport": shop }),
     "site.inspect": async () => {
       calls++;
       return {
@@ -211,6 +230,163 @@ describe.skipIf(skipIfNoTestDb())("Agent HTTP PostgreSQL authority boundary", ()
         audience: resource,
       }),
     ).rejects.toThrow();
+  });
+
+  const shiftRequest = {
+    schemaVersion: "np.agent-invocation-request.v1",
+    capabilityId: "shop.shiftReport",
+    arguments: { input: { sinceSequence: 0 }, idempotencyKey: null },
+  };
+
+  it("delivers only the credential's Shop report using a dedicated read-only grant", async () => {
+    const f = await fixture(["shop:shift-report", "site:read"], {
+      siteIds: [siteId],
+      read: readShopShiftReport,
+    });
+    const auth = await f.authenticate();
+    expect((await f.http.capabilities(auth)).capabilities.map((entry) => entry.id)).toContain(
+      "shop.shiftReport",
+    );
+    resetPlugins();
+    try {
+      await loadPlugins([shopPlugin]);
+      const shipment = { ...fulfillment(30), siteId };
+      await f.db.insert(npPluginStorage).values(shipment);
+      const staffAction = (actionId: string, input?: unknown) =>
+        withCurrentSite(siteId, async () => {
+          const result = await dispatchPluginAction("shop", actionId, input, {
+            kind: "staff",
+            userId: f.seeded.userId,
+          });
+          if (!result.ok || !npIsShopCheckState(result.data))
+            throw new Error("Shop fixture setup failed");
+          return result.data;
+        });
+      const { settings } = await staffAction(npShopOperationsRecipe.read);
+      const { revision } = await staffAction(npShopOperationsRecipe.configure, {
+        siteId,
+        revision: 0,
+        settings: { ...settings, enabled: true },
+      });
+      await staffAction(npShopOperationsRecipe.run, { siteId, revision, sequence: 0 });
+      const shopRows = () =>
+        f.db
+          .select()
+          .from(npPluginStorage)
+          .where(and(eq(npPluginStorage.pluginId, "shop"), eq(npPluginStorage.siteId, siteId)))
+          .orderBy(npPluginStorage.key);
+      const before = await shopRows();
+      const load = () => withCurrentSite(otherSiteId, () => f.http.invoke(auth, shiftRequest));
+      setAgentStudioServerRuntimeV1(
+        createAgentStudioServerRuntimeV1({ gateway: f.gateway, agentHttp: f.http }),
+      );
+      const response = await withCurrentSite(otherSiteId, () =>
+        invokeAgent(
+          new Request(`${resource}/invocations`, {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${f.issued.oneTimeValue}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify(shiftRequest),
+          }),
+        ),
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      const first = await response.json();
+      expect(first.output).toMatchObject({
+        siteId,
+        sinceSequence: 0,
+        latestSequence: 1,
+        checks: [
+          {
+            sequence: 1,
+            items: [
+              {
+                source: "fulfillments",
+                key: shipment.key,
+                status: "new",
+                priority: "urgent",
+              },
+            ],
+          },
+        ],
+        freshness: "current",
+      });
+      expect(JSON.stringify(first.output)).not.toContain(shipment.value.operatorNote);
+      expect((await load()).output).toEqual(first.output);
+      expect(await shopRows()).toEqual(before);
+      await expect(
+        f.http.invoke(auth, {
+          ...shiftRequest,
+          arguments: { input: { sinceSequence: 0, siteId: otherSiteId }, idempotencyKey: null },
+        }),
+      ).rejects.toMatchObject({ status: 400 });
+      await f.db.insert(npSitePlugins).values({ siteId, pluginId: "shop", enabled: false });
+      await expect(load()).rejects.toThrow();
+      await f.gateway.executeAdmin({
+        siteId,
+        actor: f.actor,
+        operationId: "agents.gateway.principal_tokens.revoke",
+        parentTargetId: f.principal.resourceId,
+        targetId: f.issued.resourceId,
+        command: {
+          idempotencyKey: "http:revoke-shop-token",
+          expectedVersion: 1,
+          reason: "Shift reader revoked",
+        },
+      });
+      await expect(f.http.capabilities(auth)).rejects.toThrow();
+      await expect(load()).rejects.toThrow();
+    } finally {
+      resetAgentStudioServerRuntimeV1();
+      resetPlugins();
+    }
+  });
+
+  it.each([
+    {
+      label: "no host reader",
+      scopes: ["shop:shift-report", "site:read"] as NpAgentScope[],
+      sites: null,
+    },
+    {
+      label: "another site's installation",
+      scopes: ["shop:shift-report", "site:read"] as NpAgentScope[],
+      sites: [otherSiteId],
+    },
+    { label: "another scope", scopes: ["site:read"] as NpAgentScope[], sites: [siteId] },
+  ])("hides Shop discovery and refuses direct calls with $label", async ({ scopes, sites }) => {
+    let reads = 0;
+    const f = await fixture(
+      scopes,
+      sites
+        ? {
+            siteIds: sites,
+            read: async () => {
+              reads++;
+              throw new Error("Unexpected Shop read");
+            },
+          }
+        : undefined,
+    );
+    const auth = await f.authenticate();
+    expect((await f.http.capabilities(auth)).capabilities.map((entry) => entry.id)).not.toContain(
+      "shop.shiftReport",
+    );
+    await expect(f.http.invoke(auth, shiftRequest)).rejects.toMatchObject({ status: 404 });
+    await expect(
+      f.admission.invoke({
+        authentication: auth,
+        request: {
+          schemaVersion: "np.agent-invocation-request.v1",
+          capabilityId: "shop.shiftReport",
+          arguments: { input: { sinceSequence: 0 }, idempotencyKey: null },
+        },
+      }),
+    ).rejects.toThrow();
+    expect(reads).toBe(0);
   });
 
   it("rejects MCP/stdio service tokens, cookie-style headers, and cross-origin requests", async () => {

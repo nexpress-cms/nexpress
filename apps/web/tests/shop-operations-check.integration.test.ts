@@ -19,16 +19,17 @@ import {
   npAgentRuns,
   npNotifications,
   npPluginStorage,
+  npSitePlugins,
 } from "@nexpress/core/db";
 import { npCreateEmptyRichTextContent } from "@nexpress/core/fields";
 import {
   npRequireStoredShopFulfillment,
-  npShopFulfillmentLimits,
+  readShopShiftReport,
   shopCollections,
   shopPlugin,
 } from "@nexpress/plugin-shop";
-import { and, eq, ne } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { and, eq, like, ne, notLike, sql } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   shopProductsTable,
   shopProductsVariantsTable,
@@ -45,6 +46,8 @@ import {
   seedActiveMember,
 } from "./harness.js";
 
+import { fulfillment } from "./shop-fulfillment-fixture.js";
+
 const staff = { kind: "staff", userId: randomUUID() } as const;
 function action(id: string, payload?: unknown, site = "default") {
   return withCurrentSite(site, async () => {
@@ -59,7 +62,12 @@ function readSourceRows(db: Awaited<ReturnType<typeof getTestDb>>) {
   return db
     .select()
     .from(npPluginStorage)
-    .where(ne(npPluginStorage.key, "operations-check:v1"))
+    .where(
+      and(
+        ne(npPluginStorage.key, "operations-check:v1"),
+        notLike(npPluginStorage.key, "operations-shift:%"),
+      ),
+    )
     .orderBy(npPluginStorage.key);
 }
 
@@ -354,6 +362,215 @@ describe.skipIf(skipIfNoTestDb())("Shop operations recipe", () => {
     ).toHaveLength(0);
   });
 
+  it("hands an agent the overnight shipment, ongoing stockout and missed check without changing Shop records", async () => {
+    const db = await getTestDb();
+    const siteId = "default";
+    const foreignSite = "other-shop";
+    const evening = new Date();
+    evening.setUTCDate(evening.getUTCDate() - 1);
+    evening.setUTCHours(20, 0, 0, 0);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.setSystemTime(evening);
+    const hoursLater = (hours: number) => new Date(evening.valueOf() + hours * 3_600_000);
+
+    const shipment = fulfillment(25, "processing");
+    const product = stockProduct("MUG", 0);
+    const stockKey = `product:${product.id}`;
+    await db.insert(npSites).values({ id: foreignSite, name: "Other shop" });
+    await db.insert(npPluginStorage).values(shipment);
+    await db.insert(shopProductsTable).values(product);
+    const { settings } = await action(recipe.read);
+    const { revision } = await action(recipe.configure, {
+      siteId,
+      revision: 0,
+      settings: { ...settings, intervalMinutes: 240, enabled: true },
+    });
+    const read = (cursor: number, site = siteId) =>
+      withCurrentSite(site, () => readShopShiftReport(cursor));
+    const check = (sequence: number) => action(recipe.run, { siteId, revision, sequence });
+    const first = await check(0);
+    expect(first.report?.items).toHaveLength(2);
+
+    // Shipment is confirmed at 22:00. The worker misses midnight and resumes at 04:00.
+    vi.setSystemTime(hoursLater(2));
+    const shippedAt = new Date().toISOString();
+    const trackingNumber = "PRIVATE-TRACKING-OVERNIGHT";
+    await db
+      .update(npPluginStorage)
+      .set({
+        value: npRequireStoredShopFulfillment({
+          ...shipment.value,
+          status: "shipped",
+          revision: shipment.value.revision + 1,
+          shippedAt,
+          updatedAt: shippedAt,
+          carrier: "Private carrier",
+          trackingNumber,
+          privateDataStatus: "redacted",
+        }),
+      })
+      .where(
+        and(
+          eq(npPluginStorage.siteId, siteId),
+          eq(npPluginStorage.pluginId, "shop"),
+          eq(npPluginStorage.key, shipment.key),
+        ),
+      );
+    vi.setSystemTime(hoursLater(8));
+    expect(await read(1)).toMatchObject({
+      latestSequence: 1,
+      lastCheckedAt: evening.toISOString(),
+      nextDueAt: hoursLater(4).toISOString(),
+      freshness: "overdue",
+      checks: [],
+    });
+    // A storage failure after reading the sources must not advance the report cursor.
+    await db.execute(sql`ALTER TABLE ${npPluginStorage} ADD CONSTRAINT np_test_reject_shift_write
+      CHECK (key NOT LIKE 'operations-shift:%') NOT VALID`);
+    try {
+      await expect(check(1)).rejects.toThrow();
+      expect((await action(recipe.read)).report).toEqual(first.report);
+      expect((await read(1)).checks).toEqual([]);
+    } finally {
+      await db.execute(
+        sql`ALTER TABLE ${npPluginStorage} DROP CONSTRAINT np_test_reject_shift_write`,
+      );
+    }
+    const checks = await Promise.all([check(1), check(1)]);
+    expect(checks[0].report).toEqual(checks[1].report);
+    vi.setSystemTime(hoursLater(12));
+    await withCurrentSite(siteId, () => runPluginScheduledTask("shop", recipe.schedule));
+    const morning = await action(recipe.read);
+    expect(morning.report?.items.map(({ key, status }) => ({ key, status }))).toEqual([
+      { key: stockKey, status: "ongoing" },
+    ]);
+
+    const storage = () =>
+      db.select().from(npPluginStorage).orderBy(npPluginStorage.siteId, npPluginStorage.key);
+    const before = await storage();
+    const handoff = await read(1);
+    expect(await read(1)).toEqual(handoff);
+    expect(await storage()).toEqual(before);
+    expect(JSON.stringify(handoff)).not.toContain(trackingNumber);
+    expect(JSON.stringify(handoff)).not.toContain(shipment.value.ownerSegment);
+    expect(JSON.stringify(handoff)).not.toContain(shipment.value.operatorNote);
+    expect(handoff).toMatchObject({
+      siteId,
+      sinceSequence: 1,
+      latestSequence: 3,
+      nextSequence: 3,
+      historyGap: false,
+      hasMore: false,
+      freshness: "current",
+      lastCheckedAt: hoursLater(12).toISOString(),
+      nextDueAt: hoursLater(16).toISOString(),
+    });
+    const [resumed, latest] = handoff.checks;
+    expect(handoff.checks.map((entry) => entry.sequence)).toEqual([2, 3]);
+    expect(resumed.gapDueAt).toBe(hoursLater(4).toISOString());
+    expect(resumed.items).toContainEqual(
+      expect.objectContaining({
+        key: shipment.key,
+        status: "resolved",
+        evidence: expect.stringContaining(shippedAt),
+      }),
+    );
+    expect(latest.gapDueAt).toBeNull();
+    expect(latest.items).toHaveLength(1);
+    expect(latest.items[0]).toMatchObject({
+      key: stockKey,
+      status: "ongoing",
+      priority: "urgent",
+      firstSeenAt: evening.toISOString(),
+    });
+    const firstPage = await read(0);
+    expect(firstPage).toMatchObject({ nextSequence: 3, hasMore: false, historyGap: false });
+    expect(firstPage.checks.map((entry) => entry.sequence)).toEqual([1, 2, 3]);
+    expect(firstPage.checks[0].items.map((item) => item.status)).toEqual(["new", "new"]);
+    expect((await read(firstPage.nextSequence)).checks).toEqual([]);
+    await expect(read(4)).rejects.toThrow();
+    expect(await read(0, foreignSite)).toMatchObject({
+      siteId: foreignSite,
+      latestSequence: 0,
+      freshness: "disabled",
+      checks: [],
+    });
+    expect(await storage()).toEqual(before);
+    vi.setSystemTime(hoursLater(12 + 8 * 24));
+    const expired = await read(0);
+    expect(expired).toMatchObject({ historyGap: true, freshness: "overdue" });
+    expect(expired.checks.map((entry) => entry.sequence)).not.toContain(2);
+    expect(await storage()).toEqual(before);
+    const historyCount = () =>
+      db.$count(
+        npPluginStorage,
+        and(
+          eq(npPluginStorage.pluginId, "shop"),
+          eq(npPluginStorage.siteId, siteId),
+          like(npPluginStorage.key, "operations-shift:check:%"),
+        ),
+      );
+    expect(await historyCount()).toBe(3);
+    await action(recipe.configure, {
+      siteId,
+      revision,
+      settings: { ...morning.settings, enabled: false },
+    });
+    await withCurrentSite(siteId, () => runPluginScheduledTask("shop", recipe.schedule));
+    expect(await historyCount()).toBe(0);
+    expect((await action(recipe.read)).report).toEqual(morning.report);
+    await db.insert(npSitePlugins).values({ siteId, pluginId: "shop", enabled: false });
+    await expect(read(0)).rejects.toThrow();
+  });
+
+  it("keeps the earliest missed check across schedule changes without counting disabled time", async () => {
+    const start = Date.now();
+    const atHour = (hour: number) => new Date(start + hour * 3_600_000);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.setSystemTime(atHour(0));
+    let state = await action(recipe.read);
+    const configure = async (enabled: boolean, intervalMinutes: 15 | 60 | 240) => {
+      state = await action(recipe.configure, {
+        siteId: state.siteId,
+        revision: state.revision,
+        settings: { ...state.settings, enabled, intervalMinutes },
+      });
+    };
+    const check = async () => {
+      state = await action(recipe.run, {
+        siteId: state.siteId,
+        revision: state.revision,
+        sequence: state.report?.sequence ?? 0,
+      });
+    };
+    const read = (cursor: number) =>
+      withCurrentSite(state.siteId, () => readShopShiftReport(cursor));
+    await configure(true, 60);
+    await check();
+    vi.setSystemTime(atHour(2));
+    await configure(true, 240);
+    vi.setSystemTime(atHour(0.5));
+    await expect(configure(false, 240)).rejects.toThrow();
+    vi.setSystemTime(atHour(7));
+    await configure(false, 240);
+    vi.setSystemTime(atHour(23));
+    await configure(true, 15);
+    await check();
+    expect((await read(1)).checks[0]?.gapDueAt).toBe(atHour(1).toISOString());
+
+    await configure(false, 15);
+    vi.setSystemTime(atHour(47));
+    await configure(true, 15);
+    await check();
+    expect((await read(2)).checks[0]?.gapDueAt).toBeNull();
+  });
+
   it("reads a pre-fulfillment report and preserves a store's dispatch target across older settings saves", async () => {
     const db = await getTestDb();
     const siteId = "default";
@@ -376,6 +593,9 @@ describe.skipIf(skipIfNoTestDb())("Shop operations recipe", () => {
       value: { siteId, revision: 1, settings, report },
     });
     expect((await action(recipe.read)).report).toEqual(report);
+    const legacy = await withCurrentSite(siteId, () => readShopShiftReport(0));
+    expect(legacy).toMatchObject({ siteId, latestSequence: 3, historyGap: true });
+    expect(legacy.checks.map((entry) => entry.sequence)).toEqual([3]);
     const scanned = await action(recipe.run, { siteId, revision: 1, sequence: report.sequence });
     expect(scanned.report?.coverage.fulfillments).toBe("complete");
     const updated = await action(recipe.configure, {
@@ -397,31 +617,6 @@ describe.skipIf(skipIfNoTestDb())("Shop operations recipe", () => {
     const db = await getTestDb();
     const siteId = "default";
     const now = Date.now();
-    const expiresAt = new Date(now + 60 * 86_400_000);
-    const ownerSegment = "guest:" + "a".repeat(64);
-    const operatorNote = "Private warehouse note";
-    const fulfillment = (ageHours: number, status: "awaiting" | "processing" = "awaiting") => {
-      const created = now - ageHours * 3_600_000;
-      const value = npRequireStoredShopFulfillment({
-        contract: "np.shop-fulfillment-storage.v1",
-        orderId: randomUUID(),
-        ownerSegment,
-        status,
-        revision: status === "awaiting" ? 1 : 2,
-        privateDataStatus: "retained",
-        carrier: null,
-        trackingNumber: null,
-        operatorNote,
-        createdAt: new Date(created).toISOString(),
-        updatedAt: new Date(status === "awaiting" ? created : now).toISOString(),
-        privateExpiresAt: new Date(
-          created + npShopFulfillmentLimits.privateRetentionSeconds * 1_000,
-        ).toISOString(),
-        shippedAt: null,
-        purgeAt: expiresAt.toISOString(),
-      });
-      return { pluginId: "shop", siteId, key: `fulfillment:${value.orderId}`, value, expiresAt };
-    };
     const shipping = fulfillment(25, "processing");
     const cancelling = fulfillment(28);
     const missing = fulfillment(26),
@@ -452,8 +647,8 @@ describe.skipIf(skipIfNoTestDb())("Shop operations recipe", () => {
       ),
     ).toBe(true);
     expect(first?.items.find((item) => item.key === shipping.key)?.evidence).toMatch(/processing/i);
-    expect(JSON.stringify(first)).not.toContain(ownerSegment);
-    expect(JSON.stringify(first)).not.toContain(operatorNote);
+    expect(JSON.stringify(first)).not.toContain(shipping.value.ownerSegment);
+    expect(JSON.stringify(first)).not.toContain(shipping.value.operatorNote);
     expect(await readSourceRows(db)).toEqual(before);
 
     const raised = await action(recipe.configure, {

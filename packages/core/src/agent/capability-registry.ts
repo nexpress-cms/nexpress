@@ -1,4 +1,8 @@
 import type { NpAuthUser } from "../config/types.js";
+import { withCurrentSite } from "../sites/context.js";
+import { npIsCanonicalSiteId } from "../sites/id-contract.js";
+import { NpAgentGatewayError } from "./gateway-error.js";
+import type { NpShopShiftReport } from "../agent-contract/shop-shift-report.js";
 import type { getDb } from "../db/runtime.js";
 import {
   npAgentReadCapabilityDescriptorsV1,
@@ -80,6 +84,8 @@ export interface NpAgentReadExecutionResultV1<C extends NpAgentReadCapabilityIdV
 export interface NpAgentReadCapabilityDefinitionV1<C extends NpAgentReadCapabilityIdV1> {
   descriptor: (typeof npAgentReadCapabilityDescriptorsV1)[C];
   implementationVersion: number;
+  /** Host-installed sites. Absent for reads available throughout the deployment. */
+  installedSiteIds?: readonly string[];
   effectContracts: {
     "domain.read": {
       profileId: "domain.read";
@@ -225,7 +231,13 @@ export type NpAgentReadCapabilityExecutorsV1 = Pick<
   ReadExecutors,
   "content.query" | "schema.get" | "site.inspect"
 > &
-  Partial<Pick<ReadExecutors, "incident.get" | "incident.list" | "ops.status">>;
+  Partial<Pick<ReadExecutors, "incident.get" | "incident.list" | "ops.status">> & {
+    "shop.shiftReport"?: {
+      siteIds: readonly string[];
+      /** Called only under the site selected by agent admission. */
+      read: (sinceSequence: number) => Promise<NpShopShiftReport>;
+    };
+  };
 
 function definition<C extends NpAgentReadCapabilityIdV1>(
   id: C,
@@ -329,6 +341,57 @@ export async function createAgentReadCapabilityRegistryV1(
         context: NpAgentReadRequirementContextV1,
       ) => mergedRequirements("ops.status", input, context, requirementResolvers["ops.status"]),
     });
+  const shop = executors["shop.shiftReport"];
+  if (shop) {
+    if (
+      !Array.isArray(shop.siteIds) ||
+      !shop.siteIds.length ||
+      !shop.siteIds.every(npIsCanonicalSiteId) ||
+      typeof shop.read !== "function"
+    ) {
+      throw new Error("Shop shift report requires a reader and explicitly installed sites.");
+    }
+    const installedSiteIds = Object.freeze([...new Set(shop.siteIds)]);
+    const read = shop.read;
+    const base = definition("shop.shiftReport", ({ sinceSequence }, context) =>
+      withCurrentSite(context.siteId, () => read(sinceSequence)),
+    );
+    definitions.push({
+      ...base,
+      async execute(
+        input: NpAgentReadCapabilityInputMapV1["shop.shiftReport"],
+        context: NpAgentReadCapabilityContextV1,
+      ) {
+        if (
+          !installedSiteIds.includes(context.siteId) ||
+          context.siteId !== context.principal.siteId
+        )
+          throw new NpAgentGatewayError(
+            "CAPABILITY_UNAVAILABLE",
+            404,
+            "Capability is unavailable.",
+          );
+        const result = await base.execute(input, context);
+        if (
+          result.output.siteId !== context.siteId ||
+          result.output.sinceSequence !== input.sinceSequence
+        )
+          throw new Error("Shop shift report does not match the requested site and cursor.");
+        return result;
+      },
+      installedSiteIds,
+      deriveRequirements: (
+        input: NpAgentReadCapabilityInputMapV1["shop.shiftReport"],
+        context: NpAgentReadRequirementContextV1,
+      ) =>
+        mergedRequirements(
+          "shop.shiftReport",
+          input,
+          context,
+          requirementResolvers["shop.shiftReport"],
+        ),
+    });
+  }
   definitions.sort((a, b) => a.descriptor.id.localeCompare(b.descriptor.id));
   definitions.forEach(npFreezeAgentCapabilityMetadataV1);
   const canonicalEntries = definitions.map((definitionValue) =>

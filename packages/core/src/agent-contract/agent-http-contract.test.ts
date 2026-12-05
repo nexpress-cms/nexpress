@@ -49,7 +49,7 @@ describe("Agent HTTP closed descriptor contract", () => {
       createHash("sha256")
         .update(JSON.stringify({ routes: npAgentHttpRoutesV1, schemas }))
         .digest("hex"),
-    ).toMatchInlineSnapshot(`"28a649cd6792b51c2264f628571c55d56aa85c499120b9860a2a64735980bc2a"`);
+    ).toMatchInlineSnapshot(`"2d3cc2177c80bcc08f3e59b8de1763e06292611d04e5834629bbac966051d005"`);
   });
   it("rejects modified, duplicate and unshipped capability descriptors", () => {
     const capabilities = npAgentReadCapabilityIdsV1.map(

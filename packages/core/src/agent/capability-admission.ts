@@ -767,6 +767,8 @@ export function createAgentCapabilityAdmissionServiceV1(
   ): Promise<NpAgentReadCapabilityInvocationResultV1<C>> {
     const request = npRequireAgentReadCapabilityInvocationRequestV1(input.request);
     const capabilityId = request.capabilityId as C;
+    if (!options.registry.ids.includes(capabilityId))
+      throw new NpAgentGatewayError("CAPABILITY_UNAVAILABLE", 404, "Capability is unavailable.");
     const entry = options.registry.get(capabilityId);
     const runtime = "runtime" in input ? input.runtime : undefined;
     const runtimeSequence = "sequence" in input ? input.sequence : 1;
@@ -787,6 +789,11 @@ export function createAgentCapabilityAdmissionServiceV1(
             (db) => operation(db as Db),
             isolationLevel ? { isolationLevel } : undefined,
           );
+    if (
+      entry.definition.installedSiteIds &&
+      !entry.definition.installedSiteIds.includes(principal.siteId)
+    )
+      throw new NpAgentGatewayError("CAPABILITY_UNAVAILABLE", 404, "Capability is unavailable.");
     if (principal.siteId !== authentication.authorizationContext.siteId)
       throw new NpAgentGatewayError("AUTHORIZATION_CHANGED", 409, "Authorization changed.");
     if (runtime) {
@@ -1236,6 +1243,14 @@ export function createAgentCapabilityAdmissionServiceV1(
     }
     return entries;
   }
+  function siteReadEntries(siteId: string) {
+    return options.registry.ids
+      .map((id) => options.registry.get(id))
+      .filter(
+        ({ definition }) =>
+          definition.installedSiteIds === undefined || definition.installedSiteIds.includes(siteId),
+      );
+  }
   // Keep live admission and complete contract validation common to discovery and
   // invocation. Only discovery needs the full registry fingerprint.
   async function projectCapabilities(input: { authentication: NpAgentCapabilityAuthenticationV1 }) {
@@ -1257,8 +1272,9 @@ export function createAgentCapabilityAdmissionServiceV1(
       ...(await moderationEntries()),
       ...(await operatorEntries()),
     ];
-    const all = [...options.registry.ids.map((id) => options.registry.get(id)), ...extra].sort(
-      (a, b) => a.definition.descriptor.id.localeCompare(b.definition.descriptor.id),
+    const reads = siteReadEntries(principal.siteId);
+    const all = [...reads, ...extra].sort((a, b) =>
+      a.definition.descriptor.id.localeCompare(b.definition.descriptor.id),
     );
     const levels = { disabled: 0, read: 1, propose: 2, "approved-execute": 3 } as const;
     const currentLevel = Math.min(
@@ -1270,7 +1286,7 @@ export function createAgentCapabilityAdmissionServiceV1(
       principal,
       settings,
       registry,
-      hasExtra: extra.length > 0,
+      useProjectedFingerprint: extra.length > 0 || reads.length !== options.registry.ids.length,
       entries: all.filter(
         (entry) =>
           entry.definition.descriptor.gateway?.transports.includes(transport) === true &&
@@ -1305,7 +1321,7 @@ export function createAgentCapabilityAdmissionServiceV1(
         (entry) => entry.id === context.run.recipeId && entry.version === context.run.recipeVersion,
       );
       const entries = [
-        ...options.registry.ids.map((id) => options.registry.get(id)),
+        ...siteReadEntries(context.siteId),
         ...(context.staffUser ? await changeSetEntries() : []),
         ...(context.staffUser ? await operatorEntries() : []),
         ...(context.staffUser && options.resolveModerationCapabilities?.()?.runtimeEnabled
@@ -1899,11 +1915,12 @@ export function createAgentCapabilityAdmissionServiceV1(
       }
     },
     async project(input: { authentication: NpAgentCapabilityAuthenticationV1 }) {
-      const { principal, settings, registry, hasExtra, entries } = await projectCapabilities(input);
+      const { principal, settings, registry, useProjectedFingerprint, entries } =
+        await projectCapabilities(input);
       return {
         principal,
         settings,
-        registryFingerprint: hasExtra
+        registryFingerprint: useProjectedFingerprint
           ? await npDigestAgentCapabilityRegistryCanonical(registry, registry.capabilities)
           : options.registry.registryFingerprint,
         entries,

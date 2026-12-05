@@ -106,7 +106,7 @@ function mutationDescriptor(): NpAgentCapabilityDescriptor {
 
 describe("Agent contract foundation", () => {
   it("locks every scope, capability, staff ceiling, and MCP tool inventory", () => {
-    expect(npAgentScopes).toHaveLength(23);
+    expect(npAgentScopes).toHaveLength(24);
     expect(new Set(npAgentScopes).size).toBe(npAgentScopes.length);
     expect(Object.keys(npAgentScopeStaffCapability).sort()).toEqual([...npAgentScopes].sort());
 

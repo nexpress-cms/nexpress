@@ -152,6 +152,67 @@ with a recorded send keep their outcome. The next check keeps a queued delivery 
 shows it as resolved once Shop records the send. If the event changes after review,
 open a fresh review before requesting another retry.
 
+### Agent shift reports
+
+A store agent can catch up on the checks completed since its last shift. For example,
+if staff ship a delayed order overnight, a later check can still show when the order
+closed, which product remains out of stock and whether the worker missed a check.
+Shop saves these observations when each check completes. Reading them leaves orders,
+stock, notifications and the check schedule untouched.
+
+In the Next.js host that configures [Agent HTTP](agent-gateway.md#admin-activity-and-agent-http),
+add the Shop reader to the existing read registry. Install `@nexpress/plugin-shop`
+as a direct dependency and initialize Shop through the host's plugin bootstrap.
+
+```ts
+import {
+  createAgentCoreReadCapabilityExecutorsV1,
+  createAgentReadCapabilityRegistryV1,
+} from "@nexpress/core/agents";
+import { readShopShiftReport } from "@nexpress/plugin-shop";
+
+const registry = await createAgentReadCapabilityRegistryV1(
+  createAgentCoreReadCapabilityExecutorsV1({
+    ...existingReadOptions,
+    shopShiftReport: { siteIds: ["store-a"], read: readShopShiftReport },
+  }),
+);
+```
+
+Pass this registry to the host's Agent capability admission service. For an agent
+assigned to this report, grant its site-bound Agent HTTP credential the baseline
+`site:read` scope and the `shop:shift-report` scope with a read ceiling. The latter
+requires `admin.manage` for the live staff authority and grants access to the
+store report only. The existing staff actions own fulfillment, returns and refunds.
+
+Send the following body to `POST /api/agent/v1/invocations`. The credential
+selects the store. A new reader starts with `sinceSequence: 0`.
+
+```json
+{
+  "schemaVersion": "np.agent-invocation-request.v1",
+  "capabilityId": "shop.shiftReport",
+  "arguments": { "input": { "sinceSequence": 0 }, "idempotencyKey": null }
+}
+```
+
+Read `output.checks` in sequence order. Each observation includes item status,
+priority, evidence, recommended action and per-source coverage. Save `nextSequence`
+after processing a page. When `hasMore` is true, use that cursor to continue.
+Shop keeps the most recent 96 checks per store for up to seven days. Agent HTTP
+invocations follow the Gateway's existing audit and retention settings. Large
+results split between complete checks. `historyGap` means some requested
+sequences are unavailable, including history from before the upgrade. Save
+`nextSequence` even on an empty page with a gap. On upgrade, the latest saved
+check is available if it is still within the retention window.
+
+`lastCheckedAt` is the last completed check. Inspect each source's coverage for
+partial or unavailable data. `nextDueAt` is the next scheduled due time. Once
+the 15-minute worker polling allowance passes, `freshness` becomes `overdue`.
+A later observation records the missed due time in `gapDueAt`. Disabled checks
+have no due time. An older installation with no recorded schedule start or
+observation reports unknown freshness until a schedule or check supplies one.
+
 ## Product contract
 
 Prices are safe integers in the currency's minor unit:

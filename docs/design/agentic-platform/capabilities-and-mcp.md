@@ -87,6 +87,7 @@ export const npAgentScopes = [
   "settings:write",
   "audit:run",
   "ops:read",
+  "shop:shift-report",
   "ops:plan",
   "ops:execute",
   "incident:read",
@@ -138,6 +139,7 @@ export const npAgentScopeStaffCapability = {
   "settings:write": "admin.manage",
   "audit:run": "admin.manage",
   "ops:read": "admin.manage",
+  "shop:shift-report": "admin.manage",
   "ops:plan": "admin.manage",
   "ops:execute": "admin.manage",
   "incident:read": "admin.manage",
@@ -740,13 +742,17 @@ export const npAgentCapabilityIds = [
   "changeset.list",
   "audit.run",
   "ops.status",
+  "shop.shiftReport",
   "ops.plan",
   "ops.execute",
   "incident.get",
   "incident.list",
   "moderation.quarantine",
   "moderation.restore",
+  "moderation.member.restrict",
+  "moderation.member.revoke",
   "security.limitActor",
+  "security.removeActorLimit",
   "security.revokeSessions",
 ] as const;
 
@@ -754,7 +760,7 @@ export type NpCoreAgentCapabilityId = (typeof npAgentCapabilityIds)[number];
 export type NpAgentCapabilityId = NpCoreAgentCapabilityId;
 ```
 
-The v1 union is closed to these 21 framework ids. App code may own a core
+The v1 union is closed to these 25 framework ids. App code may own a core
 definition's implementation source, but cannot add an unversioned id.
 
 | Capability                | Static scopes        | Derived scopes                        | Risk / approval                                | Execution / idempotency |
@@ -772,6 +778,7 @@ definition's implementation source, but cannot add an unversioned id.
 | `changeset.list`          | `changeset:read`     | result filtering by target visibility | read / none                                    | inline / none           |
 | `audit.run`               | `audit:run`          | selected collections/check families   | read / none                                    | durable / required      |
 | `ops.status`              | `ops:read`           | selected site check families          | read / none                                    | inline / none           |
+| `shop.shiftReport`        | `shop:shift-report`  | explicit host site allowlist          | read / none                                    | inline / none           |
 | `ops.plan`                | `ops:plan`           | exact allowlisted action              | read / none                                    | either / required       |
 | `ops.execute`             | `ops:execute`        | action-specific scopes and approval   | sensitive / human                              | durable / required      |
 | `incident.get`            | `incident:read`      | incident target visibility            | read / none                                    | inline / none           |
@@ -781,7 +788,7 @@ definition's implementation source, but cannot add an unversioned id.
 | `security.limitActor`     | `security:execute`   | actor/limit/enforcement availability  | reversible / policy                            | either / required       |
 | `security.revokeSessions` | `security:execute`   | exact actor/session-family impact     | sensitive / human                              | durable / required      |
 
-The `scopeDerivation` mapping is also closed: `site.inspect` uses `none`;
+The `scopeDerivation` mapping is also closed: `site.inspect` and `shop.shiftReport` use `none`;
 `schema.get` uses `schema-resource`; `content.query` uses `content-query`;
 every `changeset.*` capability uses `changeset-resources`; `audit.run` uses
 `audit-selection`; `ops.status` uses `ops-selection`; `ops.plan` and
@@ -810,7 +817,7 @@ The v1 profile assignment is normative:
 | `changeset.apply` with non-null `approvalId`                        | `changeset.apply`            | Mutate exact sealed resources; verify committed target/convergence digests                  | none in generic API; separate rollback-plan/approval workflow  |
 | `changeset.rollback` `prepare` or `request_approval`                | `domain.read`                | Domain read; rollback plan/approval rows are framework bookkeeping                          | none                                                           |
 | `changeset.rollback` `execute_approved`                             | `changeset.rollback-execute` | Mutate exact compensation targets; verify result/convergence; this is itself a compensation | none; later changes require a new ChangeSet                    |
-| `ops.status`, `ops.plan`, `incident.get/list`                       | `domain.read`                | Domain read; plan/evidence/approval rows are framework bookkeeping                          | none                                                           |
+| `ops.status`, `shop.shiftReport`, `ops.plan`, `incident.get/list`   | `domain.read`                | Domain read; plan/evidence/approval rows are framework bookkeeping                          | none                                                           |
 | `ops.execute`                                                       | `ops.execute`                | Execute only the three closed site-owned actions and verify their exact resulting state     | none; retry/cancel/revalidation is a new admitted operation    |
 | `moderation.quarantine`                                             | `containment.create`         | Create exact quarantine containment and verify installed state                              | restore via server-owned `containment` handle                  |
 | `moderation.restore`                                                | `containment.restore`        | Restore exact containment and verify current target                                         | none; re-quarantine requires a new proposal                    |
@@ -848,6 +855,7 @@ and test fixture imports the following named pair. There is no generic
 | `changeset.list`          | `NpAgentChangeSetListInputV1`                               | `NpAgentChangeSetListOutputV1`      |
 | `audit.run`               | `NpAgentAuditRunInputV1`                                    | `NpAgentAuditRunOutputV1`           |
 | `ops.status`              | `NpAgentOpsStatusInputV1`                                   | `NpAgentOpsStatusOutputV1`          |
+| `shop.shiftReport`        | `{ sinceSequence: number }`                                 | `NpShopShiftReport`                 |
 | `ops.plan`                | `NpAgentOpsPlanInputV1`                                     | `NpAgentOpsPlanOutputV1`            |
 | `ops.execute`             | `NpAgentOpsExecuteInput`                                    | `NpAgentOpsExecuteOutputV1`         |
 | `incident.get`            | `NpAgentIncidentGetInputV1`                                 | `NpAgentIncidentOutputV1`           |
@@ -875,6 +883,7 @@ interface NpAgentInputByCapability {
   "changeset.list": NpAgentChangeSetListInputV1;
   "audit.run": NpAgentAuditRunInputV1;
   "ops.status": NpAgentOpsStatusInputV1;
+  "shop.shiftReport": { sinceSequence: number };
   "ops.plan": NpAgentOpsPlanInputV1;
   "ops.execute": NpAgentOpsExecuteInput;
   "incident.get": NpAgentIncidentGetInputV1;
@@ -892,6 +901,7 @@ type NpAgentNoIdempotencyCapabilityId =
   | "changeset.get"
   | "changeset.list"
   | "ops.status"
+  | "shop.shiftReport"
   | "incident.get"
   | "incident.list";
 
@@ -2464,7 +2474,7 @@ accept plugin-defined agent capabilities.
 
 Exact v1 rules:
 
-1. `NpAgentCapabilityId` contains only the 21 framework ids in §5.
+1. `NpAgentCapabilityId` contains only the framework ids in §5.
 2. The registry rejects a `plugin:*` descriptor source or an unknown
    capability id.
 3. `definePlugin()` has no `agentCapabilities` field and the plugin manifest

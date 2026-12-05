@@ -8385,6 +8385,7 @@ const defaultShop = createShop();
 export const shopPlugin = defaultShop.plugin;
 export const shopCollections = defaultShop.collections;
 
+export { readShopShiftReport } from "./operations-service.js";
 export { classicShopSkin } from "./skins/classic.js";
 export { storefrontFullShopSkin } from "./skins/storefront-full.js";
 export { createShopHomeBlocks, shopHomePatterns } from "./home-blocks.js";

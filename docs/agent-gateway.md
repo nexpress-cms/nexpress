@@ -104,9 +104,12 @@ An invocation uses the existing exact request, for example:
 }
 ```
 
-The current three read descriptors execute inline and return invocation and
-action ids; they do not create a run. A known but unexposed capability cannot
-be called directly. `/api/openapi.json` describes the four paths and exact
+Read capabilities execute inline and return invocation and action ids. Shop hosts
+can explicitly install `shop.shiftReport` for selected sites. Agents use a
+`shop:shift-report` grant to read bounded, cursor-based check history.
+See the [Shop host setup and request](plugin-shop.md#agent-shift-reports).
+A known but unexposed capability cannot be called directly.
+`/api/openapi.json` describes the four paths and exact
 capability-specific input/output branches; it grants no authority and does
 not model MCP JSON-RPC as REST.
 
