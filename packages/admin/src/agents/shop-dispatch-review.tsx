@@ -3,7 +3,9 @@
 import * as React from "react";
 import {
   npIsShopDispatchReview,
+  npIsShopDispatchShipmentReview,
   npShopDispatchReviewActions,
+  npShopDispatchShipmentActions,
   type NpShopDispatchReview,
 } from "@nexpress/core/agent-contract";
 import { Button } from "../ui/button.js";
@@ -17,6 +19,7 @@ import {
   DialogTrigger,
 } from "../ui/dialog.js";
 import { useShopStaffReview } from "./shop-staff-review.js";
+import { ShopDispatchShipment } from "./shop-dispatch-shipment.js";
 
 const statusNames: Record<NpShopDispatchReview["status"], string> = {
   awaiting: "Awaiting fulfillment",
@@ -30,38 +33,55 @@ export function ShopDispatchReview({
   itemKey,
   orderId,
   href,
+  canPrepare,
+  shipment,
 }: {
   siteId: string;
   itemKey: string;
   orderId: string;
   href: string;
+  canPrepare: boolean;
+  shipment?: { manual: boolean };
 }) {
-  const [started, setStarted] = React.useState(false);
-  const { open, changeOpen, review, pending, error, submit } = useShopStaffReview({
-    siteId,
-    itemKey,
-    reviewAction: npShopDispatchReviewActions.review,
-    isReview: npIsShopDispatchReview,
-    disabled: false,
-    reviewError: "Could not read the current fulfillment status for this order.",
-    submitError: "Could not confirm whether preparation started. Reload the order status.",
-  });
+  const [resultMessage, setResultMessage] = React.useState("");
+  const { open, changeOpen, review, pending, error, submit } =
+    useShopStaffReview<NpShopDispatchReview>({
+      siteId,
+      itemKey,
+      reviewAction: shipment
+        ? npShopDispatchShipmentActions.review
+        : npShopDispatchReviewActions.review,
+      isReview: shipment ? npIsShopDispatchShipmentReview : npIsShopDispatchReview,
+      disabled: false,
+      reviewError: "Could not read the current fulfillment status for this order.",
+      submitError: "Could not confirm the update to this order. Reload the order status.",
+    });
+  const details = shipment && npIsShopDispatchShipmentReview(review) ? review : null;
 
-  function start() {
-    if (!review?.canStart || pending) return;
+  function update(fields?: { carrier: string; trackingNumber: string; confirmed: true }) {
+    if (!review || pending) return;
+    if (fields && (!shipment?.manual || details?.nextStep !== "manual-shipment")) return;
+    if (!fields && (!review.canStart || !canPrepare)) return;
+    const status = fields ? "shipped" : "processing";
     submit(
-      npShopDispatchReviewActions.start,
-      { siteId, key: itemKey, revision: review.revision },
+      status === "processing"
+        ? npShopDispatchReviewActions.start
+        : npShopDispatchShipmentActions.ship,
+      { siteId, key: itemKey, revision: review.revision, ...fields },
       (result) => {
         if (
           !npIsShopDispatchReview(result) ||
           result.siteId !== siteId ||
           result.key !== itemKey ||
-          result.status !== "processing" ||
+          result.status !== status ||
           result.revision !== review.revision + 1
         )
           throw new Error("Invalid fulfillment transition");
-        setStarted(true);
+        setResultMessage(
+          status === "processing"
+            ? "Preparation started. Run Check now to update the report."
+            : "Shipment recorded. Run Check now to update the report.",
+        );
       },
     );
   }
@@ -71,7 +91,7 @@ export function ShopDispatchReview({
       <Dialog
         open={open}
         onOpenChange={(next) => {
-          if (next) setStarted(false);
+          if (next) setResultMessage("");
           changeOpen(next);
         }}
       >
@@ -95,10 +115,22 @@ export function ShopDispatchReview({
             {pending === "review"
               ? "Reading current fulfillment status…"
               : pending === "submit"
-                ? "Starting preparation…"
+                ? "Updating fulfillment…"
                 : review && `Current status: ${statusNames[review.status]}.`}
           </p>
-          {review?.status === "awaiting" && (
+          {details && (
+            <ShopDispatchShipment
+              review={details}
+              pending={pending !== null}
+              onRecord={
+                shipment?.manual
+                  ? (carrier, trackingNumber) =>
+                      update({ carrier, trackingNumber, confirmed: true })
+                  : undefined
+              }
+            />
+          )}
+          {!details && review?.status === "awaiting" && (
             <p className="text-sm">
               {review.canStart
                 ? "Starting preparation moves this order to processing."
@@ -129,8 +161,8 @@ export function ShopDispatchReview({
                 Reload order status
               </Button>
             )}
-            {review?.canStart && (
-              <Button type="button" disabled={pending !== null} onClick={start}>
+            {canPrepare && review?.canStart && (
+              <Button type="button" disabled={pending !== null} onClick={() => update()}>
                 Start preparation
               </Button>
             )}
@@ -138,7 +170,7 @@ export function ShopDispatchReview({
         </DialogContent>
       </Dialog>
       <p role="status" aria-atomic="true" className="text-sm empty:hidden">
-        {started && "Preparation started. Run Check now to update the report."}
+        {resultMessage}
       </p>
     </>
   );

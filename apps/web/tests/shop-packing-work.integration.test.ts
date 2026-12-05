@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { npAuditEvents, npPluginStorage, withCurrentSite } from "@nexpress/core";
+import { npShopDispatchShipmentActions } from "@nexpress/core/agent-contract";
 import { npCreateEmptyRichTextContent } from "@nexpress/core/fields";
 import {
   createShop,
@@ -1295,6 +1296,34 @@ describe.skipIf(skipIfNoTestDb())("shop durable packing work", () => {
     const pending = await readPackingWork(orderIds.orderId);
     expect(pending).toMatchObject({ status: "pending", revision: 1 });
     expect(createPackingWork).toHaveBeenCalledTimes(1);
+    const target = { siteId: "default", key: `fulfillment:${orderIds.orderId}` };
+    expect(await invokeAction(shop, npShopDispatchShipmentActions.review, target, context)).toEqual(
+      {
+        ok: true,
+        data: {
+          ...target,
+          status: "processing",
+          revision: 2,
+          canStart: false,
+          nextStep: "packing-review",
+          booking: null,
+        },
+      },
+    );
+    expect(
+      await invokeAction(
+        shop,
+        npShopDispatchShipmentActions.ship,
+        {
+          ...target,
+          revision: 2,
+          carrier: "Parcel Co",
+          trackingNumber: "TEST-TRACK",
+          confirmed: true,
+        },
+        context,
+      ),
+    ).toMatchObject({ ok: false });
     const mismatchedShop = createShop({
       packing: {
         adapter: {

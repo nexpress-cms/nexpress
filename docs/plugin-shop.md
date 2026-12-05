@@ -86,6 +86,17 @@ to processing. If another staff member updates the order first, choose **Reload 
 status** to see the change. Run **Check now** to update the report against the original
 payment time. The item stays open until Shop records shipment or cancellation.
 
+For a processing order shipped manually, enter the carrier and tracking number,
+confirm that the goods have already left the store, then choose **Record shipment**.
+This records the shipment and removes the retained private customer and shipping
+data. The next check shows the order as resolved. If another staff member recorded
+it first, reload the status before taking further action.
+
+For carrier-managed orders, open the matching booking from the review to see its
+shipment ID and current status. Staff can inspect it even when the order is outside
+the recent bookings list. The review directs staff to payment reconciliation,
+packing work or the carrier workflow when those records require attention.
+
 Each signal has 40 tracking places and up to 8 additional places for newly observed urgent
 items. For example, if 40 low-stock items stay open and another SKU sells out, the new
 stockout appears at the top of **Needs action** with its quantity and threshold. The check

@@ -117,6 +117,12 @@ export function npParseShopDispatchKey(key: unknown): { orderId: string } | null
 export function npIsShopDispatchReview(value: unknown): value is NpShopDispatchReview {
   return (
     record(value, ["siteId", "key", "revision", "status", "canStart"]) &&
+    isDispatchReviewState(value)
+  );
+}
+
+function isDispatchReviewState(value: Record<string, unknown>): boolean {
+  return (
     npIsCanonicalSiteId(value.siteId) &&
     npParseShopDispatchKey(value.key) !== null &&
     integer(value.revision, 1) &&
@@ -127,6 +133,63 @@ export function npIsShopDispatchReview(value: unknown): value is NpShopDispatchR
     typeof value.canStart === "boolean" &&
     (!value.canStart || value.status === "awaiting")
   );
+}
+
+export const npShopDispatchShipmentActions = {
+  review: "reviewOperationsShipment",
+  ship: "recordOperationsShipment",
+} as const;
+
+export interface NpShopDispatchShipmentReview extends NpShopDispatchReview {
+  nextStep:
+    | "prepare"
+    | "manual-shipment"
+    | "carrier-workflow"
+    | "payment-review"
+    | "packing-review"
+    | "carrier-booking"
+    | "closed";
+  booking: {
+    shipmentId: string;
+    status: "pending" | "provider-confirmed" | "manual-review";
+  } | null;
+}
+
+export function npIsShopDispatchShipmentReview(
+  value: unknown,
+): value is NpShopDispatchShipmentReview {
+  if (
+    !record(value, ["siteId", "key", "revision", "status", "canStart", "nextStep", "booking"]) ||
+    !isDispatchReviewState(value) ||
+    value.canStart !== (value.nextStep === "prepare") ||
+    (value.nextStep === "closed") !== (value.status === "shipped" || value.status === "cancelled")
+  )
+    return false;
+  if (value.nextStep === "carrier-booking") {
+    const booking = value.booking;
+    return (
+      value.status === "processing" &&
+      record(booking, ["shipmentId", "status"]) &&
+      typeof booking.shipmentId === "string" &&
+      shopUuid.test(booking.shipmentId) &&
+      (booking.status === "pending" ||
+        booking.status === "provider-confirmed" ||
+        booking.status === "manual-review")
+    );
+  }
+  if (value.booking !== null) return false;
+  switch (value.nextStep) {
+    case "manual-shipment":
+    case "carrier-workflow":
+      return value.status === "processing";
+    case "prepare":
+    case "payment-review":
+    case "packing-review":
+    case "closed":
+      return true;
+    default:
+      return false;
+  }
 }
 
 export const npShopReturnReceiptActions = {

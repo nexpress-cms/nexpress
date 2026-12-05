@@ -19,9 +19,11 @@ export default defineConfig({
 Run `pnpm schema:gen && pnpm db:generate && pnpm db:migrate` after adding the
 collections.
 
-Administrators can enable **Agent Studio → Shop operations check** to review
-prioritized stock, return and order-notification signals and verify their outcomes
-at the next check. See the [store check guide](https://github.com/nexpress-cms/nexpress/blob/main/docs/plugin-shop.md#agent-studio-store-checks).
+Administrators can enable **Agent Studio → Shop operations check** to see which
+low-stock items, overdue returns, failed order notifications and delayed paid
+orders need attention. Each item shows the evidence and the next check records its
+outcome. Staff can open a delayed order to start preparation, record a confirmed
+manual shipment or review its carrier booking. See the [store check guide](https://github.com/nexpress-cms/nexpress/blob/main/docs/plugin-shop.md#agent-studio-store-checks).
 
 It provides:
 

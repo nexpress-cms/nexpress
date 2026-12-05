@@ -7,6 +7,7 @@ import {
 } from "@nexpress/plugin-sdk";
 import {
   npShopDispatchReviewActions,
+  npShopDispatchShipmentActions,
   npShopNotificationRetryActions,
   npShopOperationsRecipe,
   npShopReplenishmentPlanAction,
@@ -2034,6 +2035,8 @@ export function createShop(options: NpShopOptions = {}) {
             npShopReplenishmentPlanAction,
             ...Object.values(npShopNotificationRetryActions),
             ...Object.values(npShopDispatchReviewActions),
+            npShopDispatchShipmentActions.review,
+            ...(!runtime.carrierAdapter ? [npShopDispatchShipmentActions.ship] : []),
             ...Object.values(npShopReturnReviewActions),
             ...Object.values(npShopReturnReceiptActions),
             ...Object.values(npShopReturnInventoryActions),
