@@ -27,10 +27,10 @@ import {
   setAgentStudioServerRuntimeV1,
   type NpAgentReadCapabilityExecutorsV1,
 } from "@nexpress/core/agents";
-import { loadPlugins, resetPlugins } from "@nexpress/core/bootstrap";
 import { npPluginStorage, npSitePlugins } from "@nexpress/core/db";
-import { readShopShiftReport, shopPlugin } from "@nexpress/plugin-shop";
+import { readShopShiftReport } from "@nexpress/plugin-shop";
 import { POST as invokeAgent } from "@/app/api/agent/v1/invocations/route";
+import { reloadPlugins } from "@/lib/bootstrap";
 import {
   npIsShopCheckState,
   npShopOperationsRecipe,
@@ -247,9 +247,8 @@ describe.skipIf(skipIfNoTestDb())("Agent HTTP PostgreSQL authority boundary", ()
     expect((await f.http.capabilities(auth)).capabilities.map((entry) => entry.id)).toContain(
       "shop.shiftReport",
     );
-    resetPlugins();
+    await reloadPlugins();
     try {
-      await loadPlugins([shopPlugin]);
       const shipment = { ...fulfillment(30), siteId };
       await f.db.insert(npPluginStorage).values(shipment);
       const staffAction = (actionId: string, input?: unknown) =>
@@ -341,7 +340,6 @@ describe.skipIf(skipIfNoTestDb())("Agent HTTP PostgreSQL authority boundary", ()
       await expect(load()).rejects.toThrow();
     } finally {
       resetAgentStudioServerRuntimeV1();
-      resetPlugins();
     }
   });
 

@@ -6,7 +6,6 @@ import {
   runPluginScheduledTask,
   withCurrentSite,
 } from "@nexpress/core";
-import { loadPlugins, resetPlugins } from "@nexpress/core/bootstrap";
 import {
   npIsShopCheckState,
   npIsShopNotificationRetryReview,
@@ -26,7 +25,6 @@ import {
   npRequireStoredShopFulfillment,
   readShopShiftReport,
   shopCollections,
-  shopPlugin,
 } from "@nexpress/plugin-shop";
 import { and, eq, like, ne, notLike, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -46,6 +44,7 @@ import {
   seedActiveMember,
 } from "./harness.js";
 
+import { reloadPlugins } from "@/lib/bootstrap";
 import { fulfillment } from "./shop-fulfillment-fixture.js";
 
 const staff = { kind: "staff", userId: randomUUID() } as const;
@@ -118,19 +117,15 @@ function failedOrderEmail(subject: {
 describe.skipIf(skipIfNoTestDb())("Shop operations recipe", () => {
   beforeAll(async () => {
     await ensureMigrated();
+    await reloadPlugins();
     registerTestCollections();
     registerCollection("shop-products", shopProductsTable, shopCollections[1], {
       childTables: { gallery: shopProductsGalleryTable, variants: shopProductsVariantsTable },
       joinTables: { categories: shopProductsCategoriesTable },
     });
-    resetPlugins();
-    await loadPlugins([shopPlugin]);
   });
   beforeEach(truncateAll);
-  afterAll(async () => {
-    resetPlugins();
-    await closeTestDb();
-  });
+  afterAll(closeTestDb);
 
   it("persists site-specific shift evidence, rechecks exact subjects and preserves uncertain outcomes", async () => {
     const db = await getTestDb();
