@@ -361,7 +361,7 @@ export function fulfillmentFact(
     evidence: `${stage}. Paid at ${fulfillment.createdAt} (${hours}h ago). Store dispatch target is ${targetHours}h.`,
     nextAction:
       fulfillment.status === "awaiting"
-        ? "Check with fulfillment staff when preparation will start."
+        ? "Review the order and start preparation if it is ready."
         : "Confirm packing progress and whether the order has shipped.",
   };
 }

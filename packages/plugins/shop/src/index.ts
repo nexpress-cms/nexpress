@@ -6,6 +6,7 @@ import {
   type NpPluginPageRouteRegistration,
 } from "@nexpress/plugin-sdk";
 import {
+  npShopDispatchReviewActions,
   npShopNotificationRetryActions,
   npShopOperationsRecipe,
   npShopReplenishmentPlanAction,
@@ -2032,6 +2033,7 @@ export function createShop(options: NpShopOptions = {}) {
           followUpActionIds: [
             npShopReplenishmentPlanAction,
             ...Object.values(npShopNotificationRetryActions),
+            ...Object.values(npShopDispatchReviewActions),
             ...Object.values(npShopReturnReviewActions),
             ...Object.values(npShopReturnReceiptActions),
             ...Object.values(npShopReturnInventoryActions),

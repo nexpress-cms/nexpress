@@ -5,6 +5,7 @@ import {
   npIsShopCheckSettings,
   npIsShopCheckState,
   npIsShopReplenishmentPlan,
+  npParseShopDispatchKey,
   npShopOperationsRecipe,
   npShopReplenishmentPlanAction,
   npShopReplenishmentQuantityLimit,
@@ -20,6 +21,7 @@ import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
 import { AgentStudioApiError } from "./agent-studio-api.js";
 import { AgentStudioFrame } from "./agent-studio-frame.js";
+import { ShopDispatchReview } from "./shop-dispatch-review.js";
 import { ShopNotificationRetry } from "./shop-notification-retry.js";
 import { ShopReturnInventory } from "./shop-return-inventory.js";
 import { ShopReturnReceipt } from "./shop-return-receipt.js";
@@ -238,9 +240,42 @@ function ReplenishmentPlanForm({
   );
 }
 
+function ShopCheckItemTitle({
+  item,
+  dispatchReviewSiteId,
+}: {
+  item: NpShopCheckReport["items"][number];
+  dispatchReviewSiteId?: string;
+}) {
+  if (
+    dispatchReviewSiteId &&
+    item.source === "fulfillments" &&
+    (item.status === "new" || item.status === "ongoing")
+  ) {
+    const target = npParseShopDispatchKey(item.key);
+    if (target)
+      return (
+        <ShopDispatchReview
+          siteId={dispatchReviewSiteId}
+          itemKey={item.key}
+          orderId={target.orderId}
+          href={item.href}
+        />
+      );
+  }
+  return (
+    <h5 className="font-semibold">
+      <a href={item.href} className="underline">
+        {item.label}
+      </a>
+    </h5>
+  );
+}
+
 export function ShopCheckResults({
   report,
   onSaveReplenishmentPlan,
+  dispatchReviewSiteId,
   notificationRetrySiteId,
   returnReviewSiteId,
   returnReceiptSiteId,
@@ -248,6 +283,7 @@ export function ShopCheckResults({
 }: {
   report: NpShopCheckReport;
   onSaveReplenishmentPlan?: (key: string, plan: NpShopReplenishmentPlan) => Promise<boolean>;
+  dispatchReviewSiteId?: string;
   notificationRetrySiteId?: string;
   returnReviewSiteId?: string;
   returnReceiptSiteId?: string;
@@ -334,11 +370,7 @@ export function ShopCheckResults({
                         </Badge>
                       ) : null}
                     </div>
-                    <h5 className="font-semibold">
-                      <a href={item.href} className="underline">
-                        {item.label}
-                      </a>
-                    </h5>
+                    <ShopCheckItemTitle item={item} dispatchReviewSiteId={dispatchReviewSiteId} />
                     <p>
                       {item.status === "unconfirmed" ? <strong>Last known evidence </strong> : null}
                       {item.evidence}
@@ -411,6 +443,7 @@ export function ShopCheckResults({
 
 export function AgentShopOperationsView({
   siteId,
+  dispatchReviewAvailable = false,
   replenishmentPlanAvailable = false,
   notificationRetryAvailable = false,
   returnReviewAvailable = false,
@@ -418,6 +451,7 @@ export function AgentShopOperationsView({
   returnInventoryAvailable = false,
 }: {
   siteId: string;
+  dispatchReviewAvailable?: boolean;
   replenishmentPlanAvailable?: boolean;
   notificationRetryAvailable?: boolean;
   returnReviewAvailable?: boolean;
@@ -544,6 +578,7 @@ export function AgentShopOperationsView({
                   : undefined
               }
               notificationRetrySiteId={notificationRetryAvailable ? siteId : undefined}
+              dispatchReviewSiteId={dispatchReviewAvailable ? siteId : undefined}
               returnReviewSiteId={returnReviewAvailable ? siteId : undefined}
               returnReceiptSiteId={returnReceiptAvailable ? siteId : undefined}
               returnInventorySiteId={returnInventoryAvailable ? siteId : undefined}

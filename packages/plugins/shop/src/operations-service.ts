@@ -1,5 +1,8 @@
 import {
   npIsShopCheckSettings,
+  npParseShopDispatchKey,
+  npShopDispatchReviewActions,
+  type NpShopDispatchReview,
   npIsShopCheckState,
   npIsShopReplenishmentPlan,
   npShopReplenishmentPlanAction,
@@ -31,6 +34,8 @@ import { readShopCheckSources } from "./operations-sources.js";
 import { NP_SHOP_PLUGIN_ID } from "./order-draft-service.js";
 import {
   npApproveShopReturn,
+  npProcessShopFulfillment,
+  npReadShopDispatchForReview,
   npReadShopReturnForReceipt,
   npReadShopReturnForInventory,
   npCompleteShopReturnInventory,
@@ -319,16 +324,42 @@ export async function runScheduledShopCheck(
   }
 }
 
-function returnTarget(input: Record<string, unknown>, parseKey: typeof npParseShopReturnReviewKey) {
+function staffTarget<T extends { orderId: string }>(
+  input: Record<string, unknown>,
+  parseKey: (key: unknown) => T | null,
+) {
   const subject = parseKey(input.key);
   if (!subject || typeof input.key !== "string" || typeof input.siteId !== "string")
     throw new NpValidationError(invalidMessage, []);
   return { ...subject, siteId: input.siteId, key: input.key };
 }
 
+async function reviewDispatch(input: unknown): Promise<NpShopDispatchReview> {
+  if (!hasKeys(input, ["siteId", "key"])) throw new NpValidationError(invalidMessage, []);
+  const target = staffTarget(input, npParseShopDispatchKey);
+  const review = await npReadShopDispatchForReview(target.orderId, target.siteId);
+  return { siteId: target.siteId, key: target.key, ...review };
+}
+
+async function startDispatch(input: unknown, staffUserId: string): Promise<NpShopDispatchReview> {
+  if (
+    !hasKeys(input, ["siteId", "key", "revision"]) ||
+    !counter(input.revision) ||
+    input.revision < 1
+  )
+    throw new NpValidationError(invalidMessage, []);
+  const target = staffTarget(input, npParseShopDispatchKey);
+  const { revision, status } = await npProcessShopFulfillment(
+    { orderId: target.orderId, expectedRevision: input.revision, operatorNote: null },
+    staffUserId,
+    target.siteId,
+  );
+  return { siteId: target.siteId, key: target.key, revision, status, canStart: false };
+}
+
 async function reviewReturn(input: unknown): Promise<NpShopReturnReview> {
   if (!hasKeys(input, ["siteId", "key"])) throw new NpValidationError(invalidMessage, []);
-  const target = returnTarget(input, npParseShopReturnReviewKey);
+  const target = staffTarget(input, npParseShopReturnReviewKey);
   const review = await npReadShopReturnForReview(target.orderId, target);
   return { siteId: target.siteId, key: target.key, ...review };
 }
@@ -342,7 +373,7 @@ async function decideReturn(
     (input.decision !== "approve" && input.decision !== "reject")
   )
     throw new NpValidationError(invalidMessage, []);
-  const target = returnTarget(input, npParseShopReturnReviewKey);
+  const target = staffTarget(input, npParseShopReturnReviewKey);
   const payload = {
     row: { id: target.orderId, returnRevision: input.revision },
     values: { operatorNote: input.operatorNote },
@@ -363,7 +394,7 @@ async function decideReturn(
 
 async function reviewReturnReceipt(input: unknown): Promise<NpShopReturnReceiptReview> {
   if (!hasKeys(input, ["siteId", "key"])) throw new NpValidationError(invalidMessage, []);
-  const target = returnTarget(input, npParseShopReturnReceiptKey);
+  const target = staffTarget(input, npParseShopReturnReceiptKey);
   const receipt = await npReadShopReturnForReceipt(target.orderId, target);
   return { siteId: target.siteId, key: target.key, ...receipt };
 }
@@ -378,7 +409,7 @@ async function receiveReturn(
     input.allUnitsReceived !== true
   )
     throw new NpValidationError(invalidMessage, []);
-  const target = returnTarget(input, npParseShopReturnReceiptKey);
+  const target = staffTarget(input, npParseShopReturnReceiptKey);
   const payload = npRequireShopReturnReceiveInput({
     row: { id: target.orderId, returnRevision: input.revision },
     values: { operatorNote: input.operatorNote },
@@ -396,7 +427,7 @@ async function receiveReturn(
 
 async function reviewReturnInventory(input: unknown): Promise<NpShopReturnInventoryReview> {
   if (!hasKeys(input, ["siteId", "key"])) throw new NpValidationError(invalidMessage, []);
-  const target = returnTarget(input, npParseShopReturnInventoryKey);
+  const target = staffTarget(input, npParseShopReturnInventoryKey);
   const review = await npReadShopReturnForInventory(target.orderId, target);
   return { siteId: target.siteId, key: target.key, ...review };
 }
@@ -411,7 +442,7 @@ async function completeReturnInventory(
     input.revision < 1
   )
     throw new NpValidationError(invalidMessage, []);
-  const target = returnTarget(input, npParseShopReturnInventoryKey);
+  const target = staffTarget(input, npParseShopReturnInventoryKey);
   const evidence = { lines: input.lines, reason: input.reason };
   if (!npIsShopReturnInventoryEvidence(evidence)) throw new NpValidationError(invalidMessage, []);
   const result = await npCompleteShopReturnInventory(
@@ -454,6 +485,8 @@ export function createShopCheckActions(runtime: NpShopRuntime) {
       runShopCheck(runtime, ctx, input),
     ),
     [npShopReplenishmentPlanAction]: staffAction(saveReplenishmentPlan),
+    [npShopDispatchReviewActions.review]: staffAction(reviewDispatch),
+    [npShopDispatchReviewActions.start]: staffAction(startDispatch),
     [npShopReturnReviewActions.review]: staffAction(reviewReturn),
     [npShopReturnReviewActions.decide]: staffAction(decideReturn),
     [npShopReturnReceiptActions.review]: staffAction(reviewReturnReceipt),
