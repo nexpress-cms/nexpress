@@ -141,13 +141,13 @@ export async function npReadStoredShopPaymentDispute(
   return requirePaymentDisputeAtKey(row);
 }
 
-export async function npReadStoredShopPaymentDisputesForOrder(
+export function readDisputeRowsForOrder(
   db: ReturnType<typeof getDb> | NpShopTransaction,
   siteId: string,
   orderId: string,
-  forUpdate = false,
-): Promise<NpShopStoredPaymentDispute[]> {
-  let query = db
+  selectedKey?: string,
+) {
+  return db
     .select({
       key: npPluginStorage.key,
       value: npPluginStorage.value,
@@ -163,10 +163,23 @@ export async function npReadStoredShopPaymentDisputesForOrder(
         sql`${npPluginStorage.value}->>'orderId' = ${orderId}`,
       ),
     )
-    .orderBy(npPluginStorage.key)
+    .orderBy(
+      ...(selectedKey
+        ? [sql`case when ${npPluginStorage.key} = ${selectedKey} then 0 else 1 end`]
+        : []),
+      npPluginStorage.key,
+    )
     .limit(npShopPaymentDisputeLimits.maximumPerOrder + 1);
-  if (forUpdate) query = query.for("update") as typeof query;
-  const rows = await query;
+}
+
+export async function npReadStoredShopPaymentDisputesForOrder(
+  db: ReturnType<typeof getDb> | NpShopTransaction,
+  siteId: string,
+  orderId: string,
+  forUpdate = false,
+): Promise<NpShopStoredPaymentDispute[]> {
+  const query = readDisputeRowsForOrder(db, siteId, orderId);
+  const rows = await (forUpdate ? query.for("update") : query);
   if (rows.length > npShopPaymentDisputeLimits.maximumPerOrder) {
     throw new NpShopPaymentDisputeConflictError(
       "payment_dispute_limit",

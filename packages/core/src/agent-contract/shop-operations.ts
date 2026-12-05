@@ -95,6 +95,104 @@ export const npShopReturnReviewActions = {
   decide: "decideOperationsReturn",
 } as const;
 
+export const npShopDisputeReviewActions = { review: "reviewOperationsDispute" } as const;
+export const npShopDisputeReviewMaximumPerOrder = 20;
+export const npShopDisputeReviewStatuses = [
+  "warning-needs-response",
+  "warning-under-review",
+  "warning-closed",
+  "needs-response",
+  "under-review",
+  "won",
+  "lost",
+  "prevented",
+] as const;
+
+type DisputeStatus = (typeof npShopDisputeReviewStatuses)[number];
+const disputeReasons = [
+  "duplicate",
+  "fraudulent",
+  "credit_not_processed",
+  "product_not_received",
+  "product_unacceptable",
+  "subscription_canceled",
+  "unrecognized",
+  "general",
+] as const;
+
+export function npShopDisputeReviewReason(value: string) {
+  return disputeReasons.find((reason) => reason === value) ?? "other";
+}
+
+export function npShopDisputeStatusBlocksOrder(status: DisputeStatus): boolean {
+  return status !== "won" && status !== "warning-closed" && status !== "prevented";
+}
+
+export function npIsShopDisputeKey(value: unknown): value is string {
+  return (
+    typeof value === "string" && /^payment-dispute:[a-z][a-z0-9-]{0,31}:[0-9a-f]{64}$/u.test(value)
+  );
+}
+
+type DisputeEvidence = {
+  status: DisputeStatus;
+  reason: ReturnType<typeof npShopDisputeReviewReason>;
+};
+
+export interface NpShopDisputeReview {
+  siteId: string;
+  key: string;
+  orderId: string;
+  dispute: (DisputeEvidence & { updatedAt: string }) | null;
+  orderHold: "blocked" | "cleared" | "unknown";
+  otherBlockers: DisputeEvidence[];
+}
+
+function hasDisputeEvidence(
+  value: Record<string, unknown>,
+): value is Record<string, unknown> & DisputeEvidence {
+  return (
+    npShopDisputeReviewStatuses.some((status) => status === value.status) &&
+    typeof value.reason === "string" &&
+    npShopDisputeReviewReason(value.reason) === value.reason
+  );
+}
+
+export function npIsShopDisputeReview(value: unknown): value is NpShopDisputeReview {
+  if (
+    !record(value, ["siteId", "key", "orderId", "dispute", "orderHold", "otherBlockers"]) ||
+    !npIsCanonicalSiteId(value.siteId) ||
+    !npIsShopDisputeKey(value.key) ||
+    typeof value.orderId !== "string" ||
+    !shopUuid.test(value.orderId) ||
+    (value.orderHold !== "blocked" &&
+      value.orderHold !== "cleared" &&
+      value.orderHold !== "unknown") ||
+    !Array.isArray(value.otherBlockers) ||
+    value.otherBlockers.length >= npShopDisputeReviewMaximumPerOrder
+  )
+    return false;
+  if (value.dispute === null)
+    return value.orderHold === "unknown" && value.otherBlockers.length === 0;
+  const dispute = value.dispute;
+  if (
+    !record(dispute, ["status", "reason", "updatedAt"]) ||
+    !hasDisputeEvidence(dispute) ||
+    !timestamp(dispute.updatedAt)
+  )
+    return false;
+  for (const blocker of value.otherBlockers) {
+    if (
+      !record(blocker, ["status", "reason"]) ||
+      !hasDisputeEvidence(blocker) ||
+      !npShopDisputeStatusBlocksOrder(blocker.status)
+    )
+      return false;
+  }
+  const blocked = value.otherBlockers.length > 0 || npShopDisputeStatusBlocksOrder(dispute.status);
+  return (value.orderHold === "blocked") === blocked;
+}
+
 export const npShopDispatchReviewActions = {
   review: "reviewOperationsDispatch",
   start: "startOperationsDispatch",
@@ -547,10 +645,7 @@ export function npIsShopCheckSettings(value: unknown): value is NpShopCheckSetti
 function checkTarget(source: unknown, key: string, href: unknown): boolean {
   if (typeof href !== "string" || href.length > 256) return false;
   if (source === "disputes")
-    return (
-      href === "/admin/plugins/shop#shop-payment-disputes" &&
-      /^payment-dispute:[a-z][a-z0-9-]{0,31}:[0-9a-f]{64}$/u.test(key)
-    );
+    return href === "/admin/plugins/shop#shop-payment-disputes" && npIsShopDisputeKey(key);
   if (source === "fulfillments")
     return href === "/admin/plugins/shop#shop-fulfillments" && npParseShopDispatchKey(key) !== null;
   return (

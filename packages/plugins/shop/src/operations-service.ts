@@ -1,9 +1,12 @@
 import {
   npIsShopCheckSettings,
+  npIsShopDisputeKey,
   npParseShopDispatchKey,
   npShopDispatchReviewActions,
+  npShopDisputeReviewActions,
   npShopDispatchShipmentActions,
   type NpShopDispatchReview,
+  type NpShopDisputeReview,
   type NpShopDispatchShipmentReview,
   npIsShopCheckState,
   npIsShopReplenishmentPlan,
@@ -26,6 +29,7 @@ import {
   type NpShopReturnReceiptReview,
   type NpShopReturnReview,
 } from "@nexpress/core/agent-contract";
+import { npAuthUuidPattern } from "@nexpress/core/auth-contract";
 import {
   getPluginAdminExtension,
   NpConflictError,
@@ -38,6 +42,7 @@ import type { NpPluginContext } from "@nexpress/plugin-sdk";
 import { and, eq, sql } from "drizzle-orm";
 
 import { npRequireShopFulfillmentShipInput } from "./fulfillment-contract.js";
+import { readDisputeReview } from "./operations-disputes.js";
 import {
   pruneShiftHistory,
   readShiftHistory,
@@ -68,6 +73,7 @@ import {
 import type { NpShopRuntime } from "./runtime.js";
 
 const stateKey = "operations-check:v1";
+const orderIdPattern = new RegExp(npAuthUuidPattern, "u");
 const refreshMessage =
   "Shop operations settings or results changed. Refresh the recipe and try again.";
 const invalidMessage = "Invalid Shop operations check settings or revision.";
@@ -397,6 +403,25 @@ function staffTarget<T extends { orderId: string }>(
   return { ...subject, siteId: input.siteId, key: input.key };
 }
 
+async function reviewDispute(input: unknown): Promise<NpShopDisputeReview> {
+  if (!hasKeys(input, ["siteId", "key"]) || !npIsShopDisputeKey(input.key))
+    throw new NpValidationError(invalidMessage, []);
+  const { key } = input;
+  const siteId = await requireSiteId();
+  if (input.siteId !== siteId) throw new NpConflictError(refreshMessage);
+  return getDb().transaction(
+    async (tx) => {
+      const { report } = await loadState(siteId, tx);
+      const item = report?.items.find((item) => item.source === "disputes" && item.key === key);
+      if (!report || !item?.label.startsWith("Order ")) throw new NpConflictError(refreshMessage);
+      const orderId = item.label.slice("Order ".length);
+      if (!orderIdPattern.test(orderId)) throw new NpConflictError(refreshMessage);
+      return readDisputeReview(tx, siteId, key, orderId, report);
+    },
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
+}
+
 async function reviewDispatch(input: unknown): Promise<NpShopDispatchReview> {
   if (!hasKeys(input, ["siteId", "key"])) throw new NpValidationError(invalidMessage, []);
   const target = staffTarget(input, npParseShopDispatchKey);
@@ -575,6 +600,7 @@ export function createShopCheckActions(runtime: NpShopRuntime) {
       runShopCheck(runtime, ctx, input),
     ),
     [npShopReplenishmentPlanAction]: staffAction(saveReplenishmentPlan),
+    [npShopDisputeReviewActions.review]: staffAction(reviewDispute),
     [npShopDispatchReviewActions.review]: staffAction(reviewDispatch),
     [npShopDispatchReviewActions.start]: staffAction(startDispatch),
     [npShopDispatchShipmentActions.review]: staffAction((input) => reviewShipment(runtime, input)),

@@ -74,8 +74,14 @@ with checks disabled. The recipe reads Shop records directly and needs no model 
 
 For example, when a paid order has a dispute that needs a response, staff can
 use the order ID and recorded status to review the case with the payment
-provider. The report links to Shop's recent dispute evidence. If Shop later
-records `won`, the next check can close that dispute.
+provider. Open the dispute from the latest Studio report to see its current status,
+reason category and last verified update, even after newer events have pushed
+it out of Shop's recent 50-event list. Staff can reopen it to read updates
+between scheduled checks. Saved shift reports retain the facts observed at
+each check. The review also shows why other disputes
+on the same order still hold fulfillment and refunds. If the selected evidence
+has expired or no longer matches the payment, staff see **Needs confirmation**.
+If Shop later records `won`, the next check can close that dispute.
 A second dispute on the same order can still block shipment or a refund.
 `lost` continues to require reconciliation. Missing or inconsistent evidence
 leaves the outcome unconfirmed. Once the dispute hold lifts, a delayed dispatch

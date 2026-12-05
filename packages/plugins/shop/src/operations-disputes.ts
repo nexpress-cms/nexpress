@@ -1,13 +1,16 @@
 import {
   npParseShopDispatchKey,
+  npShopDisputeReviewReason,
   npShopOperationsRecipe,
   type NpShopCheckReport,
+  type NpShopDisputeReview,
 } from "@nexpress/core/agent-contract";
 import { getDb, npPluginStorage } from "@nexpress/core/db";
 import { and, asc, eq, gt, inArray, like, lte, or, sql } from "drizzle-orm";
 
 import type { ShopCheckFact, ShopCheckSources } from "./operations-report.js";
-import { NP_SHOP_PLUGIN_ID } from "./order-draft-service.js";
+import type { NpShopStoredOrder } from "./order-contract.js";
+import { NP_SHOP_PLUGIN_ID, type NpShopTransaction } from "./order-draft-service.js";
 import {
   npShopPaymentDisputeLimits,
   npShopPaymentDisputeRequiresReview,
@@ -17,22 +20,12 @@ import {
   npShopPaymentDisputesMatchOrder,
   npShopPaymentDisputesRequireReview,
   readDisputeOrderBindings,
+  readDisputeRowsForOrder,
   requirePaymentDisputeAtKey,
 } from "./payment-dispute-service.js";
 
 const discoveryLimit = npShopOperationsRecipe.maxTrackedItemsPerSource + 1;
-type OrderHold = "blocked" | "cleared" | "unknown";
-// Adapters may supply any bounded slug. Only shared commerce categories leave Shop.
-const reportableReasons = new Set([
-  "duplicate",
-  "fraudulent",
-  "credit_not_processed",
-  "product_not_received",
-  "product_unacceptable",
-  "subscription_canceled",
-  "unrecognized",
-  "general",
-]);
+type OrderHold = NpShopDisputeReview["orderHold"];
 
 export function paymentDisputeFact(
   key: string,
@@ -40,7 +33,7 @@ export function paymentDisputeFact(
   orderHold: OrderHold,
 ): ShopCheckFact {
   const open = npShopPaymentDisputeRequiresReview(state.status);
-  const reason = reportableReasons.has(state.reasonCode) ? state.reasonCode : "other";
+  const reason = npShopDisputeReviewReason(state.reasonCode);
   const needsResponse =
     state.status === "needs-response" || state.status === "warning-needs-response";
   const decision = open
@@ -96,6 +89,84 @@ export function projectDisputeDispatchGuidance(
         };
       return fact;
     }),
+  };
+}
+
+function verifiedDisputes(
+  rows: readonly { key: string; value: unknown; expiresAt: Date | null }[],
+  order: NpShopStoredOrder | null | undefined,
+  now: Date,
+) {
+  const states = new Map<string, NpShopStoredPaymentDispute>();
+  if (
+    !order ||
+    (order.status !== "paid" && order.status !== "refunded") ||
+    !order.paymentResolvedAt ||
+    Date.parse(order.paymentResolvedAt) > now.getTime() ||
+    Date.parse(order.purgeAt) <= now.getTime()
+  )
+    return states;
+  for (const row of rows) {
+    try {
+      const state = requirePaymentDisputeAtKey(row);
+      if (
+        npShopPaymentDisputesMatchOrder([state], order) &&
+        Date.parse(state.updatedAt) <= now.getTime()
+      )
+        states.set(row.key, state);
+    } catch {
+      // An invalid row cannot supply a status or establish that all holds cleared.
+    }
+  }
+  return states;
+}
+
+export async function readDisputeReview(
+  tx: NpShopTransaction,
+  siteId: string,
+  key: string,
+  orderId: string,
+  report: NpShopCheckReport,
+): Promise<NpShopDisputeReview> {
+  const orders = await readDisputeOrderBindings(tx, siteId, [orderId]);
+  const rows = await readDisputeRowsForOrder(tx, siteId, orderId, key);
+  const limit = npShopPaymentDisputeLimits.maximumPerOrder;
+  // The requested key sorts first; the extra row only detects an over-limit group.
+  const states = verifiedDisputes(rows.slice(0, limit), orders.get(orderId), new Date());
+  const selected = states.get(key);
+  if (!selected)
+    return { siteId, key, orderId, dispute: null, orderHold: "unknown", otherBlockers: [] };
+
+  const otherBlockers: NpShopDisputeReview["otherBlockers"] = [];
+  for (const [siblingKey, sibling] of states) {
+    if (siblingKey !== key && npShopPaymentDisputeRequiresReview(sibling.status))
+      otherBlockers.push({
+        status: sibling.status,
+        reason: npShopDisputeReviewReason(sibling.reasonCode),
+      });
+  }
+  const complete =
+    rows.length === states.size &&
+    report.items.every(
+      (item) =>
+        item.source !== "disputes" || item.label !== `Order ${orderId}` || states.has(item.key),
+    );
+  return {
+    siteId,
+    key,
+    orderId,
+    dispute: {
+      status: selected.status,
+      reason: npShopDisputeReviewReason(selected.reasonCode),
+      updatedAt: selected.updatedAt,
+    },
+    orderHold:
+      npShopPaymentDisputeRequiresReview(selected.status) || otherBlockers.length
+        ? "blocked"
+        : complete
+          ? "cleared"
+          : "unknown",
+    otherBlockers,
   };
 }
 
@@ -181,29 +252,20 @@ export async function readShopCheckDisputes(
         const states = new Map<string, NpShopStoredPaymentDispute>();
         let partial = candidates.length > limit;
         for (const [id, group] of byOrder) {
-          try {
-            const order = orders.get(id);
-            if (
-              !order ||
-              (order.status !== "paid" && order.status !== "refunded") ||
-              !order.paymentResolvedAt ||
-              Date.parse(order.paymentResolvedAt) > now.getTime() ||
-              Date.parse(order.purgeAt) <= now.getTime() ||
-              group.length > npShopPaymentDisputeLimits.maximumPerOrder
-            )
-              throw new Error("Order payment evidence is unavailable.");
-            const siblings = group.map(requirePaymentDisputeAtKey);
-            if (
-              !npShopPaymentDisputesMatchOrder(siblings, order) ||
-              siblings.some((dispute) => Date.parse(dispute.updatedAt) > now.getTime())
-            )
-              throw new Error("Dispute evidence does not match the captured payment.");
-            holds.set(id, npShopPaymentDisputesRequireReview(siblings) ? "blocked" : "cleared");
-            group.forEach((row, i) => states.set(row.key, siblings[i]));
-          } catch {
+          const siblings = verifiedDisputes(group, orders.get(id), now);
+          if (
+            group.length > npShopPaymentDisputeLimits.maximumPerOrder ||
+            siblings.size !== group.length
+          ) {
             partial = true;
             holds.set(id, "unknown");
+            continue;
           }
+          holds.set(
+            id,
+            npShopPaymentDisputesRequireReview([...siblings.values()]) ? "blocked" : "cleared",
+          );
+          for (const [key, state] of siblings) states.set(key, state);
         }
         // A previously observed subject can disappear independently of a sibling's terminal event.
         // Its last order label may withhold a clearance claim, but cannot establish resolution.
