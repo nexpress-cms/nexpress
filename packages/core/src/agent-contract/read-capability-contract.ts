@@ -32,6 +32,11 @@ import {
   failCanonicalBody,
   type CanonicalBodyInspectionState,
 } from "./canonical-body-validation.js";
+import {
+  npParseShopShiftReport,
+  npShopShiftReportOutputSchema,
+  type NpShopShiftReport,
+} from "./shop-shift-report.js";
 import { serializeAgentCanonicalJson } from "./canonical-foundation.js";
 import {
   npAnalyzeAgentJsonSchema,
@@ -53,6 +58,7 @@ export const npAgentReadCapabilityIdsV1 = [
   "incident.list",
   "ops.status",
   "schema.get",
+  "shop.shiftReport",
   "site.inspect",
 ] as const;
 export type NpAgentReadCapabilityIdV1 = (typeof npAgentReadCapabilityIdsV1)[number];
@@ -124,6 +130,7 @@ export interface NpAgentContentQueryOutputV1 extends NpAgentJsonObject {
 
 export interface NpAgentReadCapabilityInputMapV1 {
   "ops.status": NpAgentOpsStatusInputV1;
+  "shop.shiftReport": { sinceSequence: number };
   "incident.get": NpAgentIncidentGetInputV1;
   "incident.list": NpAgentIncidentListInputV1;
   "site.inspect": NpAgentEmptyInputV1;
@@ -132,6 +139,7 @@ export interface NpAgentReadCapabilityInputMapV1 {
 }
 export interface NpAgentReadCapabilityOutputMapV1 {
   "ops.status": NpAgentOpsStatusOutputV1;
+  "shop.shiftReport": NpShopShiftReport;
   "incident.get": NpAgentIncidentOutputV1;
   "incident.list": NpAgentIncidentListOutputV1;
   "site.inspect": NpAgentSiteInspectOutputV1;
@@ -607,6 +615,38 @@ export function npRequireAgentContentQueryOutputV1(value: unknown): NpAgentConte
   );
 }
 
+function analyzeShopShiftInput(value: unknown) {
+  return analyzeCanonicalBody("agent.shop.shiftReport.input", () => {
+    const keys = ["sinceSequence"];
+    const input = canonicalBodyRecord(value, "agent.shop.shiftReport.input", keys, keys, {
+      seen: new WeakSet(),
+    });
+    return {
+      sinceSequence: canonicalBodyInteger(
+        input.sinceSequence,
+        "agent.shop.shiftReport.input.sinceSequence",
+        0,
+        Number.MAX_SAFE_INTEGER,
+      ),
+    };
+  });
+}
+
+function analyzeShopShiftOutput(value: unknown): NpAgentContractResult<NpShopShiftReport> {
+  const output = npParseShopShiftReport(value);
+  if (output) return { ok: true, value: output };
+  return {
+    ok: false,
+    issues: [
+      {
+        code: "invalid-field",
+        path: "agent.shop.shiftReport.output",
+        message: "Invalid Shop shift report",
+      },
+    ],
+  };
+}
+
 export function npRequireAgentReadCapabilityInputV1<C extends NpAgentReadCapabilityIdV1>(
   capabilityId: C,
   value: unknown,
@@ -622,7 +662,9 @@ export function npRequireAgentReadCapabilityInputV1<C extends NpAgentReadCapabil
             ? npAnalyzeAgentIncidentListInputV1(value)
             : capabilityId === "ops.status"
               ? npAnalyzeAgentOpsStatusInputV1(value)
-              : npAnalyzeAgentContentQueryInputV1(value);
+              : capabilityId === "shop.shiftReport"
+                ? analyzeShopShiftInput(value)
+                : npAnalyzeAgentContentQueryInputV1(value);
   return npRequireAgentContractResult(
     result as NpAgentContractResult<NpAgentReadCapabilityInputMapV1[C]>,
     "Invalid Agent read capability input",
@@ -644,7 +686,9 @@ export function npRequireAgentReadCapabilityOutputV1<C extends NpAgentReadCapabi
             ? npAnalyzeAgentIncidentListOutputV1(value)
             : capabilityId === "ops.status"
               ? npAnalyzeAgentOpsStatusOutputV1(value)
-              : npAnalyzeAgentContentQueryOutputV1(value);
+              : capabilityId === "shop.shiftReport"
+                ? analyzeShopShiftOutput(value)
+                : npAnalyzeAgentContentQueryOutputV1(value);
   return npRequireAgentContractResult(
     result as NpAgentContractResult<NpAgentReadCapabilityOutputMapV1[C]>,
     "Invalid Agent read capability output",
@@ -955,10 +999,17 @@ function descriptor(
   id: NpAgentReadCapabilityIdV1,
   title: string,
   description: string,
-  scope: "site:read" | "schema:read" | "content:read" | "incident:read" | "ops:read",
+  scope:
+    | "site:read"
+    | "schema:read"
+    | "content:read"
+    | "incident:read"
+    | "ops:read"
+    | "shop:shift-report",
   derivation: "none" | "schema-resource" | "content-query" | "incident-target" | "ops-selection",
   inputSchema: NpAgentJsonSchema,
   outputSchema: NpAgentJsonSchema,
+  transports: ("agent-http" | "mcp-http" | "stdio")[] = ["agent-http", "mcp-http", "stdio"],
 ): NpAgentCapabilityDescriptor {
   return npRequireAgentCapabilityDescriptor({
     schemaVersion: "np.agent-capability.v1",
@@ -984,7 +1035,7 @@ function descriptor(
     bootstrapIntent: "plugins",
     execution: "inline",
     idempotency: "none",
-    gateway: { transports: ["agent-http", "mcp-http", "stdio"] },
+    gateway: { transports },
     inputSchema,
     outputSchema,
   });
@@ -1035,6 +1086,19 @@ export const npAgentReadCapabilityDescriptorsV1 = Object.freeze({
     "schema-resource",
     SCHEMA_INPUT,
     SCHEMA_OUTPUT,
+  ),
+  "shop.shiftReport": descriptor(
+    "shop.shiftReport",
+    "Read Shop shift report",
+    "Read one bounded page of saved store checks for the authenticated site.",
+    "shop:shift-report",
+    "none",
+    objectSchema(
+      { sinceSequence: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER } },
+      ["sinceSequence"],
+    ),
+    npShopShiftReportOutputSchema,
+    ["agent-http"],
   ),
   "site.inspect": descriptor(
     "site.inspect",

@@ -7,6 +7,7 @@ import {
   npFreezeAgentCapabilityEntryV1,
 } from "./capability-registry-validation.js";
 import {
+  type NpAgentReadCapabilityContextV1,
   NpAgentCapabilityRegistryError,
   createAgentReadCapabilityRegistryV1,
 } from "./capability-registry.js";
@@ -165,6 +166,50 @@ describe("Agent capability registry", () => {
     expect(() =>
       enabled.get("ops.status").definition.parseInput({ families: ["jobs"], siteId: "other" }),
     ).toThrow();
+  });
+
+  it("rejects a valid Shop report for a different site or cursor", async () => {
+    const report = {
+      schemaVersion: "np.shop-shift-report.v1" as const,
+      siteId: "other",
+      sinceSequence: 0,
+      nextSequence: 0,
+      latestSequence: 0,
+      checks: [],
+      hasMore: false,
+      historyGap: false,
+      lastCheckedAt: null,
+      nextDueAt: null,
+      freshness: "disabled" as const,
+    };
+    const registry = await createAgentReadCapabilityRegistryV1({
+      ...executors,
+      "shop.shiftReport": { siteIds: ["default"], read: () => Promise.resolve(report) },
+    });
+    const context: NpAgentReadCapabilityContextV1 = {
+      siteId: "default",
+      principal: {
+        kind: "service",
+        principalId: "01900000-0000-7000-8000-000000000001",
+        siteId: "default",
+        authority: { kind: "user", userId: "01900000-0000-7000-8000-000000000002" },
+        credentialId: "01900000-0000-7000-8000-000000000003",
+        gatewayExposureCeiling: "read",
+        scopes: ["shop:shift-report", "site:read"],
+      },
+      requestedAt: "2026-08-30T00:00:00.000Z",
+      invocationId: "01900000-0000-7000-8000-000000000004",
+      idempotencyKey: null,
+      abortSignal: new AbortController().signal,
+    };
+    const { definition } = registry.get("shop.shiftReport");
+    await expect(definition.execute({ sinceSequence: 0 }, context)).rejects.toThrow(
+      "site and cursor",
+    );
+    report.siteId = "default";
+    await expect(definition.execute({ sinceSequence: 1 }, context)).rejects.toThrow(
+      "site and cursor",
+    );
   });
 
   it("fails closed for unavailable capability ids", async () => {

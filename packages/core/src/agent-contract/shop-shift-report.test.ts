@@ -1,0 +1,153 @@
+import { describe, expect, it } from "vitest";
+import { npAnalyzeAgentJsonSchema } from "./contract.js";
+import {
+  npIsShopShiftReport,
+  npParseShopShiftReport,
+  npProjectShopShiftReport,
+  npShopShiftReportOutputSchema,
+} from "./shop-shift-report.js";
+import type { NpShopCheckReport, NpShopCheckState } from "./shop-operations.js";
+
+const at = (hour: number) => new Date(Date.UTC(2026, 0, 2, hour)).toISOString();
+function report(sequence: number, hour: number): NpShopCheckReport {
+  return {
+    sequence,
+    checkedAt: at(hour),
+    coverage: {
+      inventory: "complete",
+      returns: "complete",
+      notifications: "partial",
+      fulfillments: "complete",
+    },
+    items: [],
+  };
+}
+function state(last: NpShopCheckReport | null): NpShopCheckState {
+  return {
+    siteId: "default",
+    revision: 1,
+    settings: {
+      enabled: true,
+      intervalMinutes: 60,
+      returnReviewHours: 24,
+      returnReceiptHours: 168,
+    },
+    report: last,
+  };
+}
+
+describe("Shop shift report", () => {
+  it("resumes past a retention gap, preserving skipped intervals and partial observations", () => {
+    const middle = report(4, 5);
+    const latest = report(5, 8);
+    const args = {
+      state: state(latest),
+      sinceSequence: 1,
+      scheduleStartedAt: at(0),
+      now: at(9),
+      history: [
+        { report: middle, gapDueAt: null },
+        { report: latest, gapDueAt: at(6) },
+      ],
+    };
+    const page = npProjectShopShiftReport(args);
+    expect(page).toMatchObject({
+      nextSequence: 5,
+      historyGap: true,
+      hasMore: false,
+      freshness: "current",
+      lastCheckedAt: at(8),
+      nextDueAt: at(9),
+    });
+    expect(npParseShopShiftReport(page)).toEqual(page);
+    expect(
+      npProjectShopShiftReport({ ...args, sinceSequence: 5, history: [], now: at(10) }),
+    ).toMatchObject({ checks: [], historyGap: false, freshness: "overdue" });
+    expect(npProjectShopShiftReport({ ...args, history: [] })).toMatchObject({
+      checks: [],
+      nextSequence: 5,
+      historyGap: true,
+    });
+    expect(npIsShopShiftReport({ ...page, historyGap: false })).toBe(false);
+    expect(npIsShopShiftReport({ ...page, checks: [{ ...page.checks[1], gapDueAt: at(8) }] })).toBe(
+      false,
+    );
+    expect(
+      npIsShopShiftReport({ ...page, checks: [{ ...page.checks[0], customerEmail: "private" }] }),
+    ).toBe(false);
+    expect(npAnalyzeAgentJsonSchema(npShopShiftReportOutputSchema).ok).toBe(true);
+  });
+
+  it("fits a whole quiet shift in one response and resumes busy shifts at a check boundary", () => {
+    const history = Array.from({ length: 32 }, (_, i) => ({
+      report: report(i + 1, i),
+      gapDueAt: null,
+    }));
+    const args = {
+      state: state(history[31].report),
+      sinceSequence: 0,
+      scheduleStartedAt: at(0),
+      now: at(32),
+      history,
+    };
+    expect(npParseShopShiftReport(npProjectShopShiftReport(args))).toMatchObject({
+      nextSequence: 32,
+      hasMore: false,
+      historyGap: false,
+    });
+    for (const entry of history) {
+      entry.report.items = Array.from({ length: 48 }, (_, i) => ({
+        source: "inventory",
+        key: `inventory:product-${i}`,
+        label: "Product",
+        priority: "urgent",
+        evidence: "Stock is zero.",
+        nextAction: "Check incoming stock.",
+        href: "/admin/plugins/shop",
+        status: "ongoing",
+        firstSeenAt: at(0),
+        observedAt: entry.report.checkedAt,
+      }));
+    }
+    const page = npProjectShopShiftReport(args);
+    expect(npParseShopShiftReport(page)).toMatchObject({
+      nextSequence: 16,
+      hasMore: true,
+      historyGap: false,
+    });
+    const next = npProjectShopShiftReport({
+      ...args,
+      sinceSequence: page.nextSequence,
+      history: history.slice(page.nextSequence),
+    });
+    expect(npParseShopShiftReport(next)).toMatchObject({
+      nextSequence: 32,
+      hasMore: false,
+      historyGap: false,
+    });
+  });
+
+  it("distinguishes disabled, never observed, unknown schedule and a missed first check", () => {
+    const args = {
+      state: state(null),
+      sinceSequence: 0,
+      scheduleStartedAt: at(1),
+      now: at(1),
+      history: [],
+    };
+    expect(npProjectShopShiftReport(args)).toMatchObject({
+      freshness: "never-checked",
+      lastCheckedAt: null,
+      nextDueAt: at(1),
+    });
+    expect(npProjectShopShiftReport({ ...args, now: at(2) }).freshness).toBe("overdue");
+    expect(npProjectShopShiftReport({ ...args, scheduleStartedAt: null }).freshness).toBe(
+      "unknown",
+    );
+    args.state.settings.enabled = false;
+    expect(npProjectShopShiftReport(args)).toMatchObject({
+      freshness: "disabled",
+      nextDueAt: null,
+    });
+  });
+});

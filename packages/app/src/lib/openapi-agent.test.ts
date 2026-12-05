@@ -37,7 +37,7 @@ describe("Agent HTTP OpenAPI projection", () => {
       },
     });
     expect(createHash("sha256").update(JSON.stringify(part)).digest("hex")).toMatchInlineSnapshot(
-      `"1a40d21de0034d15957dd9a3ec4ac3ea59de4973f2f37df47c29231299481284"`,
+      `"8bff084df53bec5344d95ccd259e8e0f4ad737e7cea36cae6387ada9d5bb2be0"`,
     );
   });
   it("permits unknown usage only for Runtime origins and preserves exact Gateway counters", () => {

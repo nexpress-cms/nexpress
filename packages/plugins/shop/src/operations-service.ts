@@ -20,18 +20,30 @@ import {
   npShopReturnReviewActions,
   type NpShopCheckSettings,
   type NpShopCheckState,
+  type NpShopShiftReport,
   type NpShopReturnDecisionResult,
   type NpShopReturnReceiptResult,
   type NpShopReturnReceiptReview,
   type NpShopReturnReview,
 } from "@nexpress/core/agent-contract";
-import { NpConflictError, NpValidationError } from "@nexpress/core";
-import { getDb, npPluginStorage } from "@nexpress/core/db";
+import {
+  getPluginAdminExtension,
+  NpConflictError,
+  NpForbiddenError,
+  NpValidationError,
+} from "@nexpress/core";
+import { type NpDb, getDb, npPluginStorage, npSitePlugins } from "@nexpress/core/db";
 import { requireSiteId, withCurrentSite } from "@nexpress/core/sites";
 import type { NpPluginContext } from "@nexpress/plugin-sdk";
 import { and, eq, sql } from "drizzle-orm";
 
 import { npRequireShopFulfillmentShipInput } from "./fulfillment-contract.js";
+import {
+  pruneShiftHistory,
+  readShiftHistory,
+  recordShiftCheck,
+  resetShiftSchedule,
+} from "./operations-history.js";
 import { composeShopCheckReport } from "./operations-report.js";
 import { readShopCheckSources } from "./operations-sources.js";
 import { NP_SHOP_PLUGIN_ID } from "./order-draft-service.js";
@@ -99,8 +111,11 @@ function storedState(
   return row.value;
 }
 
-async function loadState(siteId: string): Promise<NpShopCheckState> {
-  const [row] = await getDb()
+async function loadState(
+  siteId: string,
+  db: Pick<NpDb, "select"> = getDb(),
+): Promise<NpShopCheckState> {
+  const [row] = await db
     .select({ value: npPluginStorage.value, expiresAt: npPluginStorage.expiresAt })
     .from(npPluginStorage)
     .where(stateRow(siteId));
@@ -109,6 +124,37 @@ async function loadState(siteId: string): Promise<NpShopCheckState> {
 
 export async function readShopCheckState(): Promise<NpShopCheckState> {
   return loadState(await requireSiteId());
+}
+
+/** The host binds the admitted site before calling this read-only operation. */
+export async function readShopShiftReport(sinceSequence: number): Promise<NpShopShiftReport> {
+  if (!Number.isSafeInteger(sinceSequence) || sinceSequence < 0)
+    throw new NpValidationError("Invalid Shop check cursor.", []);
+  const siteId = await requireSiteId();
+  if (
+    !getPluginAdminExtension(NP_SHOP_PLUGIN_ID)?.studioRecipes?.some(
+      (recipe) => recipe.id === npShopOperationsRecipe.id,
+    )
+  )
+    throw new NpForbiddenError("shop.operations-check", "read");
+  return getDb().transaction(
+    async (tx) => {
+      // The activation table is sparse. Read its override in the same snapshot;
+      // a failed database read must never enable access to the report.
+      const [override] = await tx
+        .select({ enabled: npSitePlugins.enabled })
+        .from(npSitePlugins)
+        .where(
+          and(eq(npSitePlugins.pluginId, NP_SHOP_PLUGIN_ID), eq(npSitePlugins.siteId, siteId)),
+        );
+      if (override?.enabled === false) throw new NpForbiddenError("shop.operations-check", "read");
+      const state = await loadState(siteId, tx);
+      if (sinceSequence > (state.report?.sequence ?? 0))
+        throw new NpValidationError("Shop check cursor exceeds the latest check.", []);
+      return readShiftHistory(tx, state, sinceSequence, new Date());
+    },
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
 }
 
 function hasKeys(value: unknown, keys: string[]): value is Record<string, unknown> {
@@ -166,7 +212,10 @@ export async function configureShopCheck(input: unknown): Promise<NpShopCheckSta
         .values({ pluginId: NP_SHOP_PLUGIN_ID, siteId, key: stateKey, value: state })
         .onConflictDoNothing()
         .returning({ key: npPluginStorage.key });
-      if (created.length) return state;
+      if (created.length) {
+        if (state.settings.enabled) await resetShiftSchedule(tx, state, new Date());
+        return state;
+      }
     }
     const [row] = await tx
       .select({ value: npPluginStorage.value, expiresAt: npPluginStorage.expiresAt })
@@ -185,6 +234,11 @@ export async function configureShopCheck(input: unknown): Promise<NpShopCheckSta
     }
     if (revision !== current.revision) throw new NpConflictError(refreshMessage);
     const state: NpShopCheckState = { ...current, settings: nextSettings, revision: revision + 1 };
+    if (
+      nextSettings.enabled !== current.settings.enabled ||
+      (nextSettings.enabled && nextSettings.intervalMinutes !== current.settings.intervalMinutes)
+    )
+      await resetShiftSchedule(tx, current, new Date());
     await tx
       .update(npPluginStorage)
       .set({ value: state, updatedAt: new Date() })
@@ -260,6 +314,7 @@ async function check(
       now.getTime() <
         Date.parse(current.report.checkedAt) + current.settings.intervalMinutes * 60_000)
   ) {
+    await pruneShiftHistory(getDb(), siteId, now, sequence);
     return current;
   }
   if (current.report && now.getTime() < Date.parse(current.report.checkedAt)) {
@@ -269,23 +324,26 @@ async function check(
   const sources = await withCurrentSite(siteId, () =>
     readShopCheckSources(runtime, ctx, current.settings, current.report, now),
   );
-  const next: NpShopCheckState = {
-    ...current,
-    report: composeShopCheckReport(current.report, sources, now),
-  };
+  const report = composeShopCheckReport(current.report, sources, now);
+  const next: NpShopCheckState = { ...current, report };
   if (!npIsShopCheckState(next)) throw new Error("Invalid Shop operations check result.");
-  const saved = await getDb()
-    .update(npPluginStorage)
-    .set({ value: next, updatedAt: now })
-    .where(
-      and(
-        stateRow(siteId),
-        sql`${npPluginStorage.value}->>'revision' = ${String(current.revision)}`,
-        sql`coalesce(${npPluginStorage.value} #>> '{report,sequence}', '0') = ${String(sequence)}`,
-      ),
-    )
-    .returning({ key: npPluginStorage.key });
-  if (saved.length) return next;
+  const saved = await getDb().transaction(async (tx) => {
+    const updated = await tx
+      .update(npPluginStorage)
+      .set({ value: next, updatedAt: now })
+      .where(
+        and(
+          stateRow(siteId),
+          sql`${npPluginStorage.value}->>'revision' = ${String(current.revision)}`,
+          sql`coalesce(${npPluginStorage.value} #>> '{report,sequence}', '0') = ${String(sequence)}`,
+        ),
+      )
+      .returning({ key: npPluginStorage.key });
+    if (!updated.length) return false;
+    await recordShiftCheck(tx, current, report, now);
+    return true;
+  });
+  if (saved) return next;
 
   const winner = await loadState(siteId);
   if (

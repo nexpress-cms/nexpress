@@ -20,6 +20,7 @@ describe("Agent read capability contract", () => {
       "incident.list",
       "ops.status",
       "schema.get",
+      "shop.shiftReport",
       "site.inspect",
     ]);
     for (const [id, descriptor] of Object.entries(npAgentReadCapabilityDescriptorsV1)) {
@@ -31,7 +32,10 @@ describe("Agent read capability contract", () => {
         execution: "inline",
         idempotency: "none",
         effectProfiles: [{ id: "domain.read", minimumGatewayExposure: "read" }],
-        gateway: { transports: ["agent-http", "mcp-http", "stdio"] },
+        gateway: {
+          transports:
+            id === "shop.shiftReport" ? ["agent-http"] : ["agent-http", "mcp-http", "stdio"],
+        },
       });
     }
   });

@@ -37,7 +37,7 @@ import {
 } from "./types.js";
 
 export const npAgentContractLimits = {
-  coreCapabilityDescriptors: 24,
+  coreCapabilityDescriptors: 25,
   coreRecipeDefinitions: 5,
   changeSetOperations: 500,
   changeSetCollections: 64,
@@ -50,7 +50,7 @@ export const npAgentContractLimits = {
   identifierCharacters: 128,
   titleCharacters: 120,
   descriptionCharacters: 2_000,
-  scopesPerPrincipalOrDescriptor: 23,
+  scopesPerPrincipalOrDescriptor: 24,
   jsonSchemaBytes: 512 * 1024,
   jsonSchemaDepth: 16,
   jsonSchemaNodes: 4_096,

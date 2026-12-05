@@ -97,6 +97,8 @@ export interface NpAgentCoreReadCapabilityOptionsV1 {
   incidentService?: NpAgentIncidentServiceV1;
   /** Explicit host-owned, site-authorized and redacted operational status collector. */
   opsStatus?: NpAgentReadCapabilityExecutorsV1["ops.status"];
+  /** Explicit per-site Shop shift report installation. */
+  shopShiftReport?: NpAgentReadCapabilityExecutorsV1["shop.shiftReport"];
   /** Site-authorized canonical public routes. Absence/partial coverage never proves a broken link. */
   publisherRouteInventory?: (
     context: NpAgentRuntimeRunContextV1,
@@ -1496,6 +1498,9 @@ export function createAgentCoreReadCapabilityExecutorsV1(
       } satisfies NpAgentSchemaGetOutputV1;
     },
     "content.query": (input, context) => queryContent(input, context, runtimeOptions),
+    ...(runtimeOptions.shopShiftReport
+      ? { "shop.shiftReport": runtimeOptions.shopShiftReport }
+      : {}),
     ...(runtimeOptions.opsStatus ? { "ops.status": runtimeOptions.opsStatus } : {}),
     ...(runtimeOptions.incidentService
       ? {

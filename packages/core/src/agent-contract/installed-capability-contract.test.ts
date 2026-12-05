@@ -50,6 +50,7 @@ describe("installed framework capability projection", () => {
       "incident.list",
       "ops.status",
       "schema.get",
+      "shop.shiftReport",
       "site.inspect",
       "moderation.quarantine",
       "moderation.restore",
@@ -91,7 +92,7 @@ describe("installed framework capability projection", () => {
       createHash("sha256")
         .update(JSON.stringify(npAgentInstalledCapabilityDescriptorsV1))
         .digest("hex"),
-    ).toMatchInlineSnapshot(`"234dba89ce7cbfc7f90a89414bcb0d3879c57bceec563841833c1f6f59df9092"`);
+    ).toMatchInlineSnapshot(`"ce035665e64dce54855feabfc1002577e6d282f638e8ffbc68230d3bc076f13a"`);
   });
   it("reuses the whole wire and closes every workflow object", () => {
     expect(Object.keys(npAgentChangeSetWireSchemaV1.properties as object)).toEqual(
