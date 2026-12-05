@@ -53,6 +53,7 @@ const sourceNames = {
   fulfillments: "Order fulfillment",
   returns: "Returns",
   notifications: "Order notifications",
+  disputes: "Payment disputes",
 };
 const statusNames = {
   new: "New",

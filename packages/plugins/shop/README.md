@@ -20,11 +20,13 @@ Run `pnpm schema:gen && pnpm db:generate && pnpm db:migrate` after adding the
 collections.
 
 Administrators can enable **Agent Studio → Shop operations check** to see which
-low-stock items, overdue returns, failed order notifications and delayed paid
-orders need attention. Each item shows the evidence and the next check records its
-outcome. Staff can open a delayed order to start preparation, record a confirmed
-manual shipment or review its carrier booking. A host can also let a site-bound
-agent read checks across shifts, including resolved orders and missed checks.
+low-stock items, overdue returns, failed order notifications, delayed paid orders
+and payment disputes need attention. Each item shows its evidence, and later
+checks record the outcome. For a payment dispute, staff can see whether the
+order still has a dispute hold. Staff can open a delayed order to start
+preparation, record a confirmed manual shipment or review its carrier booking.
+A host can also let a site-bound agent read checks across shifts, including
+resolved orders and missed checks.
 See the [agent shift report](https://github.com/nexpress-cms/nexpress/blob/main/docs/plugin-shop.md#agent-shift-reports) and the [store check guide](https://github.com/nexpress-cms/nexpress/blob/main/docs/plugin-shop.md#agent-studio-store-checks).
 
 It provides:

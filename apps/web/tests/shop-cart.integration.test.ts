@@ -41,6 +41,11 @@ import {
   npShopCarrierLimits,
   npShopFulfillmentLimits,
   npRequireShopPaymentEvent,
+  npIsShopPaymentDisputeEvent,
+  npRequireStoredShopPaymentDispute,
+  npShopPaymentDisputeStorageKey,
+  readShopShiftReport,
+  type NpShopPaymentDisputeStatus,
   npRequireShopReturn,
   npListShopProductReviews,
   npGetShopWishlistPage,
@@ -90,6 +95,7 @@ import {
   shopShippingPoliciesTable,
 } from "@/db/generated/collections";
 
+import { reloadPlugins } from "@/lib/bootstrap";
 import {
   closeTestDb,
   ensureMigrated,
@@ -538,22 +544,32 @@ async function setupShopOperationsCheck() {
     const item = npRequireShopReturn((requested.body as { returnRequest: unknown }).returnRequest);
     return { orderId, id: item.id, key: `return:${orderId}:${item.id}:review`, detail, quantity };
   }
-  async function enableCheck() {
-    const checkState = async (id: string, input?: unknown) => {
-      const result = await dispatch(id, input);
-      if (!result.ok || !npIsShopCheckState(result.data))
-        throw new Error("Expected Shop check state");
-      return result.data;
-    };
-    const initial = await checkState(recipe.read);
-    const { revision } = await checkState(recipe.configure, {
-      siteId,
-      revision: initial.revision,
-      settings: { ...initial.settings, enabled: true },
-    });
-    return (sequence: number) => checkState(recipe.run, { siteId, revision, sequence });
-  }
-  return { siteId, staff, dispatch, payOrder, requestReturn, enableCheck };
+  return {
+    siteId,
+    staff,
+    dispatch,
+    payOrder,
+    requestReturn,
+    enableCheck: () => enableShopCheck(siteId, staff.userId),
+  };
+}
+
+async function enableShopCheck(siteId: string, userId: string) {
+  const checkState = async (id: string, input?: unknown) => {
+    const result = await withCurrentSite(siteId, () =>
+      dispatchPluginAction("shop", id, input, { kind: "staff", userId }),
+    );
+    if (!result.ok || !npIsShopCheckState(result.data))
+      throw new Error(result.error ?? "Expected Shop check state");
+    return result.data;
+  };
+  const initial = await checkState(recipe.read);
+  const { revision } = await checkState(recipe.configure, {
+    siteId,
+    revision: initial.revision,
+    settings: { ...initial.settings, enabled: true },
+  });
+  return (sequence: number) => checkState(recipe.run, { siteId, revision, sequence });
 }
 
 describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
@@ -4139,6 +4155,183 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
       status: "won",
       latestEventId: "evt_dispute_won_1",
     });
+  });
+
+  it("hands off disputes until the exact captured payment is clear and dispatch is still due", async () => {
+    const db = await getTestDb();
+    const staff = await seedUser({ role: "admin" });
+    await reloadPlugins();
+    const check = await enableShopCheck("default", staff.userId);
+    const read = (siteId: string, since: number) =>
+      withCurrentSite(siteId, () => readShopShiftReport(since));
+    const orderId = randomUUID();
+    const customerEmail = "private-dispute-customer@example.invalid";
+    const paymentReference = "private-captured-payment";
+    const providerId = "test-pay";
+    const shop = createShop({
+      payment: {
+        adapter: {
+          id: providerId,
+          verifyWebhook: ({ rawBody }) => {
+            const event: unknown = JSON.parse(new TextDecoder().decode(rawBody));
+            return npIsShopPaymentDisputeEvent(event) ? event : npRequireShopPaymentEvent(event);
+          },
+        },
+      },
+    });
+    await createPendingOrder(
+      { orderId, intentId: randomUUID(), draftId: randomUUID() },
+      customerEmail,
+    );
+    expect(
+      await payPendingOrder(shop, { orderId, eventId: "private-capture-event", paymentReference }),
+    ).toMatchObject({ status: 200 });
+    const references = ["private-dispute-a", "private-dispute-b", "private-dispute-c"] as const;
+    const [firstKey, secondKey, thirdKey] = references.map((reference) =>
+      npShopPaymentDisputeStorageKey(providerId, reference),
+    );
+    async function record(disputeReference: string, status: NpShopPaymentDisputeStatus) {
+      const now = new Date().toISOString();
+      const event = {
+        contract: "np.shop-payment-dispute-event.v1",
+        eventId: `private-event-${status}`,
+        orderId,
+        disputeReference,
+        paymentReference,
+        status,
+        reasonCode: disputeReference === references[0] ? "fraudulent" : "private-reason-marker",
+        currency: "KRW",
+        amountMinor: 10_000,
+        occurredAt: now,
+        signedAt: now,
+      };
+      expect(
+        await configuredShopCall(shop, "POST", "/payments/webhook", {
+          rawBody: new TextEncoder().encode(JSON.stringify(event)),
+        }),
+      ).toMatchObject({ status: 200, body: { dispute: { status } } });
+    }
+    await record(references[0], "needs-response");
+    await record(references[1], "under-review");
+    await record(references[2], "warning-under-review");
+    const first = (await check(0)).report;
+    const findings = first?.items.filter((item) => item.source === "disputes");
+    expect(first?.coverage.disputes).toBe("complete");
+    expect(findings?.map((item) => item.key).sort()).toEqual(
+      [firstKey, secondKey, thirdKey].sort(),
+    );
+    expect(findings?.find((item) => item.key === firstKey)).toMatchObject({
+      status: "new",
+      priority: "urgent",
+      href: "/admin/plugins/shop#shop-payment-disputes",
+      label: expect.stringContaining(orderId),
+    });
+    expect(first?.items.some((item) => item.source === "fulfillments")).toBe(false);
+
+    await db.insert(npSites).values({ id: "other-shop", name: "Other store" });
+    const otherCheck = await enableShopCheck("other-shop", staff.userId);
+    await otherCheck(0);
+    const other = await read("other-shop", 0);
+    expect(other.checks[0].coverage.disputes).toBe("complete");
+    expect(other.checks[0].items).toEqual([]);
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.setSystemTime(Date.now() + 25 * 3_600_000);
+    await record(references[0], "won");
+    const firstResolved = (await check(1)).report;
+    const dispatchKey = `fulfillment:${orderId}`;
+    expect(firstResolved?.items.find((item) => item.key === firstKey)).toMatchObject({
+      status: "resolved",
+      evidence: expect.stringMatching(/another dispute/i),
+    });
+    expect(firstResolved?.items.find((item) => item.key === secondKey)).toMatchObject({
+      status: "ongoing",
+    });
+    expect(firstResolved?.items.find((item) => item.key === dispatchKey)).toMatchObject({
+      priority: "urgent",
+      nextAction: expect.stringMatching(/payment dispute/i),
+    });
+
+    const subject = (key: string) =>
+      and(
+        eq(npPluginStorage.siteId, "default"),
+        eq(npPluginStorage.pluginId, "shop"),
+        eq(npPluginStorage.key, key),
+      );
+    const [current] = await db
+      .select({ value: npPluginStorage.value })
+      .from(npPluginStorage)
+      .where(subject(secondKey));
+    const verified = npRequireStoredShopPaymentDispute(current.value);
+    await db
+      .update(npPluginStorage)
+      .set({ value: { ...verified, paymentReference: "a-different-capture" } })
+      .where(subject(secondKey));
+    const uncertain = (await check(2)).report;
+    expect(uncertain?.coverage.disputes).toBe("partial");
+    expect(uncertain?.items.find((item) => item.key === secondKey)).toMatchObject({
+      status: "unconfirmed",
+      observedAt: firstResolved?.checkedAt,
+    });
+    await db.update(npPluginStorage).set({ value: current.value }).where(subject(secondKey));
+    await record(references[1], "prevented");
+    const [missing] = await db.delete(npPluginStorage).where(subject(thirdKey)).returning();
+    const missingPeer = (await check(3)).report;
+    expect(missingPeer?.coverage.disputes).toBe("partial");
+    expect(missingPeer?.items.find((item) => item.key === secondKey)).toMatchObject({
+      status: "resolved",
+      evidence: expect.stringMatching(/other dispute evidence.*confirmation/i),
+    });
+    expect(missingPeer?.items.find((item) => item.key === thirdKey)?.status).toBe("unconfirmed");
+    expect(missingPeer?.items.find((item) => item.key === dispatchKey)?.nextAction).toMatch(
+      /verify.*dispute.*before dispatch/i,
+    );
+    await db.insert(npPluginStorage).values(missing);
+    await record(references[2], "warning-closed");
+    const commercialRows = () =>
+      db
+        .select()
+        .from(npPluginStorage)
+        .where(
+          and(
+            eq(npPluginStorage.siteId, "default"),
+            eq(npPluginStorage.pluginId, "shop"),
+            inArray(npPluginStorage.key, [firstKey, secondKey, thirdKey, dispatchKey]),
+          ),
+        )
+        .orderBy(npPluginStorage.key);
+    const beforeFinalCheck = await commercialRows();
+    const clear = (await check(4)).report;
+    expect(clear?.items.find((item) => item.key === thirdKey)).toMatchObject({
+      status: "resolved",
+      evidence: expect.stringMatching(/dispute hold.*clear/i),
+    });
+    expect(clear?.items.find((item) => item.key === dispatchKey)).toMatchObject({
+      status: "ongoing",
+      priority: "urgent",
+      nextAction: expect.stringMatching(/prepar/i),
+    });
+    const shift = await read("default", 0);
+    expect(shift.checks.map((entry) => entry.items)).toEqual([
+      first?.items,
+      firstResolved?.items,
+      uncertain?.items,
+      missingPeer?.items,
+      clear?.items,
+    ]);
+    expect(await commercialRows()).toEqual(beforeFinalCheck);
+    for (const raw of [
+      ...references,
+      paymentReference,
+      customerEmail,
+      "private-event-",
+      "private-reason-marker",
+    ]) {
+      expect(JSON.stringify(shift)).not.toContain(raw);
+    }
   });
 
   it("books one idempotent carrier shipment and atomically redacts its private destination", async () => {

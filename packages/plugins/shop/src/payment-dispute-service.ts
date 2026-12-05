@@ -83,10 +83,12 @@ function readLookupIdentity(row: {
   }
 }
 
-function requireStateMetadata(
-  row: { key: string; expiresAt: Date | null },
-  state: NpShopStoredPaymentDispute,
-): void {
+export function requirePaymentDisputeAtKey(row: {
+  key: string;
+  value: unknown;
+  expiresAt: Date | null;
+}): NpShopStoredPaymentDispute {
+  const state = npRequireStoredShopPaymentDispute(row.value);
   if (
     row.key !== npShopPaymentDisputeStorageKey(state.providerId, state.disputeReference) ||
     row.expiresAt === null ||
@@ -94,6 +96,7 @@ function requireStateMetadata(
   ) {
     throw new Error("Shop payment dispute storage metadata is invalid.");
   }
+  return state;
 }
 
 function requireReceiptMetadata(
@@ -135,9 +138,7 @@ export async function npReadStoredShopPaymentDispute(
   if (forUpdate) query = query.for("update") as typeof query;
   const [row] = await query;
   if (!row) return null;
-  const state = npRequireStoredShopPaymentDispute(row.value);
-  requireStateMetadata(row, state);
-  return state;
+  return requirePaymentDisputeAtKey(row);
 }
 
 export async function npReadStoredShopPaymentDisputesForOrder(
@@ -173,8 +174,7 @@ export async function npReadStoredShopPaymentDisputesForOrder(
     );
   }
   return rows.map((row) => {
-    const state = npRequireStoredShopPaymentDispute(row.value);
-    requireStateMetadata(row, state);
+    const state = requirePaymentDisputeAtKey(row);
     if (state.orderId !== orderId) {
       throw new Error("Shop payment dispute order relation is invalid.");
     }
@@ -290,6 +290,84 @@ export async function npPersistShopPaymentDisputeReceipt(
   });
 }
 
+/** Batch the same canonical lookup and order binding for health and shift observations. */
+export async function readDisputeOrderBindings(
+  db: ReturnType<typeof getDb> | NpShopTransaction,
+  siteId: string,
+  orderIds: string[],
+) {
+  const lookupKeys = [...new Set(orderIds.map(lookupStorageKey))];
+  const lookups = lookupKeys.length
+    ? await db
+        .select({
+          key: npPluginStorage.key,
+          value: npPluginStorage.value,
+          expiresAt: npPluginStorage.expiresAt,
+        })
+        .from(npPluginStorage)
+        .where(
+          and(
+            eq(npPluginStorage.pluginId, NP_SHOP_PLUGIN_ID),
+            eq(npPluginStorage.siteId, siteId),
+            inArray(npPluginStorage.key, lookupKeys),
+          ),
+        )
+    : [];
+  const lookupByOrderId = new Map(
+    lookups
+      .map(readLookupIdentity)
+      .filter((value): value is NonNullable<typeof value> => value !== null)
+      .map((value) => [value.orderId, value]),
+  );
+  const lookupRowKeys = new Set(lookups.map((row) => row.key));
+  const lookupByOrderKey = new Map(
+    [...lookupByOrderId.values()].map((lookup) => [
+      orderStorageKey(lookup.ownerSegment, lookup.orderId),
+      lookup,
+    ]),
+  );
+  const orderKeys = [...lookupByOrderKey.keys()];
+  const orderRows = orderKeys.length
+    ? await db
+        .select({
+          key: npPluginStorage.key,
+          value: npPluginStorage.value,
+          expiresAt: npPluginStorage.expiresAt,
+        })
+        .from(npPluginStorage)
+        .where(
+          and(
+            eq(npPluginStorage.pluginId, NP_SHOP_PLUGIN_ID),
+            eq(npPluginStorage.siteId, siteId),
+            inArray(npPluginStorage.key, orderKeys),
+          ),
+        )
+    : [];
+  // A missing entry is an orphan; null preserves evidence of a malformed binding.
+  const bound = new Map<string, NpShopStoredOrder | null>();
+  for (const id of orderIds) {
+    if (!lookupByOrderId.has(id) && lookupRowKeys.has(lookupStorageKey(id))) bound.set(id, null);
+  }
+  for (const row of orderRows) {
+    const lookup = lookupByOrderKey.get(row.key)!;
+    try {
+      const order = npRequireStoredShopOrder(row.value);
+      bound.set(
+        lookup.orderId,
+        order.id === lookup.orderId &&
+          order.ownerSegment === lookup.ownerSegment &&
+          row.expiresAt?.toISOString() === order.purgeAt &&
+          order.purgeAt === lookup.purgeAt
+          ? order
+          : null,
+      );
+    } catch {
+      bound.set(lookup.orderId, null);
+    }
+  }
+  return bound;
+}
+
 export async function npCountShopPaymentDisputes(): Promise<{
   total: number;
   requiringReview: number;
@@ -352,9 +430,7 @@ export async function npCountShopPaymentDisputes(): Promise<{
   const sampledReceipts: NpShopStoredPaymentDisputeReceipt[] = [];
   for (const row of stateRows) {
     try {
-      const state = npRequireStoredShopPaymentDispute(row.value);
-      requireStateMetadata(row, state);
-      sampledStates.push(state);
+      sampledStates.push(requirePaymentDisputeAtKey(row));
     } catch {
       invalidSample += 1;
     }
@@ -372,90 +448,13 @@ export async function npCountShopPaymentDisputes(): Promise<{
     ...sampledStates.map((state) => state.orderId),
     ...sampledReceipts.map((receipt) => receipt.event.orderId),
   ];
-  const lookupKeys = [...new Set(sampledOrderIds.map(lookupStorageKey))];
-  const lookups = lookupKeys.length
-    ? await db
-        .select({
-          key: npPluginStorage.key,
-          value: npPluginStorage.value,
-          expiresAt: npPluginStorage.expiresAt,
-        })
-        .from(npPluginStorage)
-        .where(
-          and(
-            eq(npPluginStorage.pluginId, NP_SHOP_PLUGIN_ID),
-            eq(npPluginStorage.siteId, siteId),
-            inArray(npPluginStorage.key, lookupKeys),
-          ),
-        )
-    : [];
-  const lookupByOrderId = new Map(
-    lookups
-      .map(readLookupIdentity)
-      .filter((value): value is NonNullable<typeof value> => value !== null)
-      .map((value) => [value.orderId, value]),
-  );
-  const lookupRowKeys = new Set(lookups.map((row) => row.key));
-  const orderKeys = [
-    ...new Set(
-      [...lookupByOrderId.values()].map((lookup) =>
-        orderStorageKey(lookup.ownerSegment, lookup.orderId),
-      ),
-    ),
-  ];
-  const orderRows = orderKeys.length
-    ? await db
-        .select({
-          key: npPluginStorage.key,
-          value: npPluginStorage.value,
-          expiresAt: npPluginStorage.expiresAt,
-        })
-        .from(npPluginStorage)
-        .where(
-          and(
-            eq(npPluginStorage.pluginId, NP_SHOP_PLUGIN_ID),
-            eq(npPluginStorage.siteId, siteId),
-            inArray(npPluginStorage.key, orderKeys),
-          ),
-        )
-    : [];
-  const orders = new Map<string, NpShopStoredOrder>();
-  const invalidOrderIds = new Set<string>();
-  for (const row of orderRows) {
-    try {
-      const order = npRequireStoredShopOrder(row.value);
-      if (
-        row.key !== orderStorageKey(order.ownerSegment, order.id) ||
-        row.expiresAt?.toISOString() !== order.purgeAt
-      ) {
-        throw new Error("invalid order metadata");
-      }
-      orders.set(order.id, order);
-    } catch {
-      const lookup = [...lookupByOrderId.values()].find(
-        (candidate) => orderStorageKey(candidate.ownerSegment, candidate.orderId) === row.key,
-      );
-      if (lookup) invalidOrderIds.add(lookup.orderId);
-    }
-  }
+  const boundOrders = await readDisputeOrderBindings(db, siteId, sampledOrderIds);
   let orphanSample = 0;
   let sourceMismatchSample = 0;
   const inspectSource = (orderId: string, matches: (order: NpShopStoredOrder) => boolean): void => {
-    const lookup = lookupByOrderId.get(orderId);
-    const order = orders.get(orderId);
-    if (!lookup) {
-      if (lookupRowKeys.has(lookupStorageKey(orderId))) sourceMismatchSample += 1;
-      else orphanSample += 1;
-    } else if (!order && !invalidOrderIds.has(orderId)) {
-      orphanSample += 1;
-    } else if (
-      !order ||
-      lookup.purgeAt !== order.purgeAt ||
-      lookup.ownerSegment !== order.ownerSegment ||
-      !matches(order)
-    ) {
-      sourceMismatchSample += 1;
-    }
+    const order = boundOrders.get(orderId);
+    if (order === undefined) orphanSample += 1;
+    else if (!order || !matches(order)) sourceMismatchSample += 1;
   };
   for (const state of sampledStates) {
     inspectSource(state.orderId, (order) => npShopPaymentDisputesMatchOrder([state], order));
