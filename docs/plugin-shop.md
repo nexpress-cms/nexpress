@@ -81,6 +81,13 @@ the original exception stays under **Needs confirmation** with its last verified
 The check reads stored tracking for original outbound shipments. Earlier reports
 show **Not checked** for this source.
 
+Open a delivery exception in the latest Studio report to compare the saved
+observation with the carrier’s latest verified status and event time for that
+shipment. You can reopen it between checks, even after the event drops out of the
+50 most recent tracking events. The detail shows the original order and shipment
+IDs. If its evidence expires or no longer matches that shipment, **Needs
+confirmation** appears alongside the saved observation.
+
 For example, when a paid order has a dispute that needs a response, staff can
 use the order ID and recorded status to review the case with the payment
 provider. Open the dispute from the latest Studio report to see its current status,

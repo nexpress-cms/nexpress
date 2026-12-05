@@ -1,5 +1,6 @@
+import type { NpShopCheckItem, NpShopDeliveryReview } from "@nexpress/core/agent-contract";
 import { npPluginStorage } from "@nexpress/core/db";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, gt, inArray } from "drizzle-orm";
 
 import type { ShopCheckFact } from "./operations-report.js";
 import { readShopOrderBindings } from "./order-bindings.js";
@@ -176,4 +177,40 @@ export function deliveryFact(
         ? "Delivery is complete."
         : "Continue tracking this shipment until delivery.",
   };
+}
+
+export async function readCurrentDeliveryEvidence(
+  tx: NpShopTransaction,
+  siteId: string,
+  target: { orderId: string; shipmentId: string },
+  observation: NpShopCheckItem,
+): Promise<NpShopDeliveryReview["current"]> {
+  const now = new Date();
+  const storageKey = npShopTrackingStorageKey(target.orderId);
+  const rows = await tx
+    .select({
+      key: npPluginStorage.key,
+      value: npPluginStorage.value,
+      expiresAt: npPluginStorage.expiresAt,
+    })
+    .from(npPluginStorage)
+    .where(
+      and(
+        eq(npPluginStorage.pluginId, NP_SHOP_PLUGIN_ID),
+        eq(npPluginStorage.siteId, siteId),
+        eq(npPluginStorage.key, storageKey),
+        gt(npPluginStorage.expiresAt, now),
+      ),
+    );
+  const verified = await readVerifiedOutboundTracking(tx, siteId, rows, now);
+  const state = verified.get(storageKey);
+  if (!state || state.shipmentId !== target.shipmentId) return null;
+  // An unchanged receipt normally predates the check. An older, conflicting receipt
+  // cannot replace what staff saw at the last successful observation.
+  if (
+    state.updatedAt < observation.observedAt &&
+    deliveryFact(state).evidence !== observation.evidence
+  )
+    return null;
+  return { status: state.status, occurredAt: state.occurredAt };
 }

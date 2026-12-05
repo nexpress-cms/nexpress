@@ -1,9 +1,14 @@
 // Run via tsx stdin in the freshly generated project so every import uses its installation.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { dispatchPluginAction, getPluginAdminExtension } from "@nexpress/core";
+import {
+  dispatchPluginAction,
+  getPluginAdminExtension,
+  getRegisteredPluginActions,
+} from "@nexpress/core";
 import {
   npIsShopCheckState,
+  npShopDeliveryReviewActions,
   npShopDispatchShipmentActions,
   npShopDisputeReviewActions,
   npShopOperationsRecipe as recipe,
@@ -21,6 +26,12 @@ try {
       );
       assert.ok(registered?.followUpActionIds?.includes(npShopDispatchShipmentActions.ship));
       assert.ok(registered?.followUpActionIds?.includes(npShopDisputeReviewActions.review));
+      assert.ok(registered?.followUpActionIds?.includes(npShopDeliveryReviewActions.review));
+      assert.ok(
+        getRegisteredPluginActions("shop").some(
+          (action) => action.id === npShopDeliveryReviewActions.review && action.kind === "action",
+        ),
+      );
       const staff = { kind: "staff", userId: randomUUID() };
       async function call(id, input) {
         const result = await dispatchPluginAction("shop", id, input, staff);

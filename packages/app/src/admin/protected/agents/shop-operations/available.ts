@@ -4,6 +4,7 @@ import {
   isPluginEnabled,
 } from "@nexpress/core";
 import {
+  npShopDeliveryReviewActions,
   npShopDispatchReviewActions,
   npShopDispatchShipmentActions,
   npShopDisputeReviewActions,
@@ -38,6 +39,7 @@ export async function getShopOperationsRecipeAvailability() {
   const hasFollowUps = (ids: string[]) =>
     ids.every((id) => actions.has(id) && declared.followUpActionIds?.includes(id));
   return {
+    deliveryReviewAvailable: hasFollowUps([npShopDeliveryReviewActions.review]),
     disputeReviewAvailable: hasFollowUps([npShopDisputeReviewActions.review]),
     dispatchReviewAvailable: hasFollowUps(Object.values(npShopDispatchReviewActions)),
     dispatchShipment: hasFollowUps([npShopDispatchShipmentActions.review])

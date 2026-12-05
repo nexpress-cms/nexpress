@@ -6,6 +6,7 @@ import type {
   NpShopDisputeReview,
 } from "@nexpress/core/agent-contract";
 import { ShopCheckResults } from "./agent-shop-operations.js";
+import { ShopDeliveryEvidence } from "./shop-delivery-review.js";
 import { ShopDispatchShipment } from "./shop-dispatch-shipment.js";
 import { ShopDisputeEvidence } from "./shop-dispute-review.js";
 
@@ -178,6 +179,60 @@ it("shows current dispute evidence separately from any order hold that remains",
   expect(unknown).toContain("Needs confirmation");
   expect(unknown).not.toContain("Last verified update");
   expect(unknown).not.toContain("Won");
+});
+
+it("opens the exact outbound shipment and keeps the saved observation beside current evidence", () => {
+  const orderId = "12345678-1234-4123-8123-123456789abc";
+  const shipmentId = "12345678-1234-4123-8123-123456789abd";
+  const observedAt = "2026-12-06T08:00:00.000Z";
+  const occurredAt = "2026-12-06T09:30:00.000Z";
+  const item: NpShopCheckReport["items"][number] = {
+    key: `tracking:${orderId}:${shipmentId}`,
+    label: `Order ${orderId}`,
+    source: "deliveries",
+    status: "ongoing",
+    priority: "urgent",
+    evidence: "Carrier reported an outbound delivery exception.",
+    nextAction: "Review the outbound shipment exception.",
+    href: "/admin/plugins/shop#shop-tracking-events",
+    firstSeenAt: observedAt,
+    observedAt,
+  };
+  const report: NpShopCheckReport = {
+    sequence: 4,
+    checkedAt: observedAt,
+    coverage: {
+      inventory: "complete",
+      notifications: "complete",
+      returns: "complete",
+      deliveries: "complete",
+    },
+    items: [item],
+  };
+  const fallback = renderToStaticMarkup(<ShopCheckResults report={report} />);
+  expect(fallback).toContain(`href="${item.href}"`);
+  expect(fallback).not.toContain('aria-haspopup="dialog"');
+  const installed = renderToStaticMarkup(
+    <ShopCheckResults report={report} deliveryReviewSiteId="default" />,
+  );
+  expect(installed).toMatch(/aria-haspopup="dialog".*Review outbound shipment/s);
+  expect(installed).toContain(`Shipment ${shipmentId}`);
+  expect(installed).not.toContain(`href="${item.href}"`);
+
+  const saved = { item, savedStatus: "Still open", error: "" };
+  const resumed = renderToStaticMarkup(
+    <ShopDeliveryEvidence {...saved} current={{ status: "in-transit", occurredAt }} />,
+  );
+  const unconfirmed = renderToStaticMarkup(<ShopDeliveryEvidence {...saved} current={null} />);
+  for (const html of [resumed, unconfirmed]) {
+    expect(html).toContain(item.evidence);
+    expect(html).toContain("Still open");
+    expect(html).toContain(`dateTime="${observedAt}"`);
+  }
+  expect(resumed).toContain("In transit");
+  expect(resumed).toContain(`dateTime="${occurredAt}"`);
+  expect(unconfirmed).toContain("Needs confirmation");
+  expect(unconfirmed).not.toContain("Carrier event");
 });
 
 it("keeps saved delivery plans visible for handoff and limits editing to active inventory items", () => {

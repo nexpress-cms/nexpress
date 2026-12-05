@@ -1,10 +1,13 @@
 import {
   npIsShopCheckSettings,
   npIsShopDisputeKey,
+  npParseShopDeliveryKey,
   npParseShopDispatchKey,
+  npShopDeliveryReviewActions,
   npShopDispatchReviewActions,
   npShopDisputeReviewActions,
   npShopDispatchShipmentActions,
+  type NpShopDeliveryReview,
   type NpShopDispatchReview,
   type NpShopDisputeReview,
   type NpShopDispatchShipmentReview,
@@ -42,6 +45,7 @@ import type { NpPluginContext } from "@nexpress/plugin-sdk";
 import { and, eq, sql } from "drizzle-orm";
 
 import { npRequireShopFulfillmentShipInput } from "./fulfillment-contract.js";
+import { readCurrentDeliveryEvidence } from "./operations-deliveries.js";
 import { readDisputeReview } from "./operations-disputes.js";
 import {
   pruneShiftHistory,
@@ -422,6 +426,26 @@ async function reviewDispute(input: unknown): Promise<NpShopDisputeReview> {
   );
 }
 
+async function reviewDelivery(input: unknown): Promise<NpShopDeliveryReview> {
+  if (!hasKeys(input, ["siteId", "key"])) throw new NpValidationError(invalidMessage, []);
+  const target = staffTarget(input, npParseShopDeliveryKey);
+  const siteId = await requireSiteId();
+  if (target.siteId !== siteId) throw new NpConflictError(refreshMessage);
+  return getDb().transaction(
+    async (tx) => {
+      const { report } = await loadState(siteId, tx);
+      const item = report?.items.find(
+        (item) => item.source === "deliveries" && item.key === target.key,
+      );
+      if (!item || item.label !== `Order ${target.orderId}`)
+        throw new NpConflictError(refreshMessage);
+      const current = await readCurrentDeliveryEvidence(tx, siteId, target, item);
+      return { siteId, key: target.key, current };
+    },
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
+}
+
 async function reviewDispatch(input: unknown): Promise<NpShopDispatchReview> {
   if (!hasKeys(input, ["siteId", "key"])) throw new NpValidationError(invalidMessage, []);
   const target = staffTarget(input, npParseShopDispatchKey);
@@ -601,6 +625,7 @@ export function createShopCheckActions(runtime: NpShopRuntime) {
     ),
     [npShopReplenishmentPlanAction]: staffAction(saveReplenishmentPlan),
     [npShopDisputeReviewActions.review]: staffAction(reviewDispute),
+    [npShopDeliveryReviewActions.review]: staffAction(reviewDelivery),
     [npShopDispatchReviewActions.review]: staffAction(reviewDispatch),
     [npShopDispatchReviewActions.start]: staffAction(startDispatch),
     [npShopDispatchShipmentActions.review]: staffAction((input) => reviewShipment(runtime, input)),

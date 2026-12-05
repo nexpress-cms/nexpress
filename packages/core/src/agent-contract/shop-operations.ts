@@ -230,6 +230,37 @@ export function npParseShopDeliveryKey(
   return { orderId, shipmentId };
 }
 
+export const npShopDeliveryReviewActions = { review: "reviewOperationsDelivery" } as const;
+export const npShopDeliveryReviewStatuses = [
+  "in-transit",
+  "out-for-delivery",
+  "delivered",
+  "exception",
+] as const;
+
+export interface NpShopDeliveryReview {
+  siteId: string;
+  key: string;
+  /** The latest verified event for this outbound shipment, when its bindings still hold. */
+  current: { status: (typeof npShopDeliveryReviewStatuses)[number]; occurredAt: string } | null;
+}
+
+export function npIsShopDeliveryReview(value: unknown): value is NpShopDeliveryReview {
+  if (
+    !record(value, ["siteId", "key", "current"]) ||
+    !npIsCanonicalSiteId(value.siteId) ||
+    !npParseShopDeliveryKey(value.key)
+  )
+    return false;
+  const { current } = value;
+  return (
+    current === null ||
+    (record(current, ["status", "occurredAt"]) &&
+      npShopDeliveryReviewStatuses.some((status) => status === current.status) &&
+      timestamp(current.occurredAt))
+  );
+}
+
 export function npIsShopDispatchReview(value: unknown): value is NpShopDispatchReview {
   return (
     record(value, ["siteId", "key", "revision", "status", "canStart"]) &&
