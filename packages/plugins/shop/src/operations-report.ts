@@ -47,6 +47,7 @@ export function composeShopCheckReport(
       notifications: "complete",
       fulfillments: "complete",
       disputes: "complete",
+      deliveries: "complete",
     },
     items: [],
   };

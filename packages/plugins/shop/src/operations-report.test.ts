@@ -29,6 +29,7 @@ function sources(returns: ShopCheckSources["returns"]): ShopCheckSources {
     notifications: { coverage: "complete", facts: [] },
     fulfillments: { coverage: "complete", facts: [] },
     disputes: { coverage: "complete", facts: [] },
+    deliveries: { coverage: "complete", facts: [] },
   };
 }
 

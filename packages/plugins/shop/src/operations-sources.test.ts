@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { deliveryFact } from "./operations-deliveries.js";
 import { paymentDisputeFact, projectDisputeDispatchGuidance } from "./operations-disputes.js";
 
 import {
@@ -13,6 +14,21 @@ const id = "11111111-1111-4111-8111-111111111111";
 const orderId = "22222222-2222-4222-8222-222222222222";
 
 describe("Shop operations observations", () => {
+  it("requires fresh recovery evidence and distinguishes resumed transit from delivery", () => {
+    const observedAt = "2026-12-01T05:40:00.000Z";
+    const state = { orderId, shipmentId: id, occurredAt: observedAt, updatedAt: observedAt };
+    for (const status of ["in-transit", "out-for-delivery", "delivered"] as const) {
+      expect(() => deliveryFact({ ...state, status }, "2026-12-01T05:40:00.001Z")).toThrow();
+      expect(deliveryFact({ ...state, status }, observedAt)).toMatchObject({
+        key: `tracking:${orderId}:${id}`,
+        outcome: "resolved",
+        evidence: expect.stringContaining(
+          status === "delivered" ? "was delivered" : "resumed movement",
+        ),
+      });
+    }
+  });
+
   it("keeps a loss blocking and withholds adapter-defined reason slugs", () => {
     const fact = paymentDisputeFact(
       "test-key",

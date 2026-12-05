@@ -168,6 +168,51 @@ describe("Shop shift report", () => {
     expect(npIsShopShiftReport(page())).toBe(false);
   });
 
+  it("reads outbound delivery observations alongside checks that predate delivery coverage", () => {
+    const legacy = report(1, 3);
+    const current = report(2, 4);
+    const orderId = "42424242-1234-4123-abcd-1234567890ab";
+    const shipmentId = "24242424-1234-4123-abcd-1234567890ab";
+    current.coverage.deliveries = "complete";
+    const item = {
+      source: "deliveries",
+      key: `tracking:${orderId}:${shipmentId}`,
+      label: `Order ${orderId}`,
+      priority: "urgent",
+      evidence: "The carrier recorded a delivery exception.",
+      nextAction: "Check the shipment with the carrier.",
+      href: "/admin/plugins/shop#shop-tracking-events",
+      status: "ongoing",
+      firstSeenAt: at(3),
+      observedAt: at(4),
+    } as const;
+    current.items.push(item);
+    const page = npProjectShopShiftReport({
+      state: state(current),
+      sinceSequence: 0,
+      now: at(4),
+      scheduleStartedAt: at(0),
+      history: [legacy, current].map((report) => ({ report, gapDueAt: null })),
+    });
+    const parsed = npParseShopShiftReport(page);
+    expect(parsed?.checks[0].coverage).not.toHaveProperty("deliveries");
+    expect(parsed?.checks[1].items).toEqual([item]);
+    for (const invalid of [
+      { key: `tracking:${orderId}` },
+      { key: `tracking:${orderId}:carrier-reference` },
+      { key: `exchange-tracking:${orderId}:${shipmentId}` },
+      { key: item.key + ":extra" },
+      { href: "/admin/plugins/shop#shop-return-tracking-events" },
+      { trackingNumber: "private" },
+    ]) {
+      page.checks[1].items = [{ ...item, ...invalid }];
+      expect(npIsShopShiftReport(page)).toBe(false);
+    }
+    page.checks[1].items = [item];
+    delete page.checks[1].coverage.deliveries;
+    expect(npIsShopShiftReport(page)).toBe(false);
+  });
+
   it("distinguishes disabled, never observed, unknown schedule and a missed first check", () => {
     const args = {
       state: state(null),

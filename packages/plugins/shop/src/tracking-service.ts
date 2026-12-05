@@ -171,7 +171,7 @@ function requireOrderLookupRow(
   return candidate.ownerSegment;
 }
 
-function requireBookingRow(
+export function requireBookingRow(
   value: unknown,
   expiresAt: Date | null,
   key: string,
@@ -189,7 +189,7 @@ function requireBookingRow(
   return booking;
 }
 
-function requireExchangeBookingRow(
+export function requireExchangeBookingRow(
   value: unknown,
   expiresAt: Date | null,
   key: string,
@@ -225,7 +225,7 @@ function requireExchangeRow(
   return exchange;
 }
 
-function requireFulfillmentRow(
+export function requireFulfillmentRow(
   value: unknown,
   expiresAt: Date | null,
   key: string,
@@ -243,7 +243,7 @@ function requireFulfillmentRow(
   return fulfillment;
 }
 
-function requireTrackingRow(
+export function requireTrackingRow(
   value: unknown,
   expiresAt: Date | null,
   key: string,
@@ -265,7 +265,7 @@ function requireTrackingRow(
   return tracking;
 }
 
-function requireReceiptRow(
+export function requireReceiptRow(
   value: unknown,
   expiresAt: Date | null,
   key: string,
@@ -463,6 +463,18 @@ function statusPrecedence(status: NpShopTrackingStatus): number {
   }
 }
 
+export function bookingMatchesTrackingShipment(
+  booking: NpShopStoredCarrierBooking | NpShopStoredExchangeCarrierBooking | null,
+  shipment: Pick<NpShopVerifiedTrackingEvent, "shipmentId" | "bookingReference" | "trackingNumber">,
+): boolean {
+  return (
+    booking?.status === "completed" &&
+    booking.id === shipment.shipmentId &&
+    booking.bookingReference === shipment.bookingReference &&
+    booking.trackingNumber === shipment.trackingNumber
+  );
+}
+
 function exchangeBookingMatchesExchange(
   booking: NpShopStoredExchangeCarrierBooking,
   exchange: NpShopStoredExchange,
@@ -582,16 +594,8 @@ export async function npApplyShopTrackingEvent(
           outboundBookingCandidateRow.key,
         )
       : null;
-    const outboundMatches =
-      outboundBookingCandidate?.status === "completed" &&
-      outboundBookingCandidate.id === event.shipmentId &&
-      outboundBookingCandidate.bookingReference === event.bookingReference &&
-      outboundBookingCandidate.trackingNumber === event.trackingNumber;
-    const exchangeMatches =
-      exchangeBookingCandidate?.status === "completed" &&
-      exchangeBookingCandidate.id === event.shipmentId &&
-      exchangeBookingCandidate.bookingReference === event.bookingReference &&
-      exchangeBookingCandidate.trackingNumber === event.trackingNumber;
+    const outboundMatches = bookingMatchesTrackingShipment(outboundBookingCandidate, event);
+    const exchangeMatches = bookingMatchesTrackingShipment(exchangeBookingCandidate, event);
     if (Number(outboundMatches) + Number(exchangeMatches) !== 1) {
       throw new NpShopTrackingConflictError(
         "tracking_booking_not_found",
@@ -704,12 +708,7 @@ export async function npApplyShopTrackingEvent(
         "The tracking event belongs to a different carrier provider.",
       );
     }
-    if (
-      booking.status !== "completed" ||
-      booking.id !== event.shipmentId ||
-      booking.bookingReference !== event.bookingReference ||
-      booking.trackingNumber !== event.trackingNumber
-    ) {
+    if (!bookingMatchesTrackingShipment(booking, event)) {
       throw new NpShopTrackingConflictError(
         "tracking_shipment_mismatch",
         "The tracking event changed while its exact booking was being locked.",
@@ -2157,11 +2156,8 @@ export async function npCountShopTrackingEvents(expectedProviderId?: string): Pr
     if (!booking) {
       orphanSample += 1;
     } else if (
-      booking.status !== "completed" ||
-      booking.id !== state.shipmentId ||
+      !bookingMatchesTrackingShipment(booking, state) ||
       booking.providerId !== state.providerId ||
-      booking.bookingReference !== state.bookingReference ||
-      booking.trackingNumber !== state.trackingNumber ||
       booking.purgeAt !== state.purgeAt
     ) {
       stateMismatchSample += 1;

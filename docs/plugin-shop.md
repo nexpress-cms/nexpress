@@ -71,6 +71,15 @@ with checks disabled. The recipe reads Shop records directly and needs no model 
 | Order notifications | Order event, channel, recorded attempts, retry status and whether staff need to intervene.                                                                | A retry remains open until the channel records a send or an explicit suppression. Staff can review one failed event and queue its failed channels for the delivery worker.        |
 | Order fulfillment   | A paid order still awaiting or processing at the dispatch deadline is urgent. The item shows its order ID, stage, elapsed hours and store target.         | The next check follows the same order. A recorded shipment resolves it, and a cancellation ends tracking.                                                                         |
 | Payment disputes    | The order ID, recorded dispute status and what staff should review. A dispute can hold fulfillment and refunds even before the dispatch deadline.         | Each check follows the same dispute and verifies whether other disputes still hold the order.                                                                                     |
+| Delivery exceptions | A carrier exception on an outbound shipment is urgent. The report shows the order and when the carrier recorded the exception.                            | The next check follows the same shipment. It closes the exception when tracking confirms that transport resumed or the parcel was delivered.                                      |
+
+After an order ships, a carrier-reported delivery exception appears in Studio
+and in the agent's shift report. If the carrier later records `out-for-delivery`,
+the next check reports that delivery resumed. A `delivered` event confirms
+delivery. If the tracking record disappears or belongs to a different shipment,
+the original exception stays under **Needs confirmation** with its last verified observation.
+The check reads stored tracking for original outbound shipments. Earlier reports
+show **Not checked** for this source.
 
 For example, when a paid order has a dispute that needs a response, staff can
 use the order ID and recorded status to review the case with the payment
