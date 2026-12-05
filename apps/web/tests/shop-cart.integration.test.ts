@@ -19,7 +19,6 @@ import {
   npShopReturnReviewActions as reviewActions,
   npShopReturnReceiptActions as receiptActions,
 } from "@nexpress/core/agent-contract";
-import { loadPlugins, resetPlugins } from "@nexpress/core/bootstrap";
 import {
   countFollows,
   follow,
@@ -491,9 +490,6 @@ async function setupShopOperationsCheck() {
       },
     },
   });
-  resetPlugins();
-  onTestFinished(resetPlugins);
-  await loadPlugins([shop.plugin]);
   const dispatch = (
     id: string,
     input?: unknown,
@@ -575,6 +571,7 @@ async function enableShopCheck(siteId: string, userId: string) {
 describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
   beforeAll(async () => {
     await ensureMigrated();
+    await reloadPlugins();
     registerTestCollections();
     const { registerCollection } = await import("@nexpress/core");
     registerCollection("shop-categories", shopCategoriesTable, shopCollections[0]);
@@ -4160,7 +4157,6 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
   it("hands off disputes until the exact captured payment is clear and dispatch is still due", async () => {
     const db = await getTestDb();
     const staff = await seedUser({ role: "admin" });
-    await reloadPlugins();
     const check = await enableShopCheck("default", staff.userId);
     const read = (siteId: string, since: number) =>
       withCurrentSite(siteId, () => readShopShiftReport(since));
