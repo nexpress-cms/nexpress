@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { NpFieldConfig, NpThemeSettingsField } from "@nexpress/core";
 import { AlertTriangle, CheckCircle2, Clock, Download, Loader2, Play } from "lucide-react";
 
@@ -437,6 +437,31 @@ function SettingsCard({
   );
 }
 
+// Large plugin dashboards can exceed the action rate limit if every card reads on mount.
+function usePluginCardLoad(load: () => Promise<void>) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const card = ref.current;
+    if (!card) return;
+    if (
+      (card.id && window.location.hash === `#${card.id}`) ||
+      typeof IntersectionObserver === "undefined"
+    ) {
+      const frame = window.requestAnimationFrame(() => void load());
+      return () => window.cancelAnimationFrame(frame);
+    }
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        observer.disconnect();
+        void load();
+      }
+    });
+    observer.observe(card);
+    return () => observer.disconnect();
+  }, [load]);
+  return ref;
+}
+
 function WidgetCard({ pluginId, widget }: { pluginId: string; widget: WidgetDef }) {
   const [state, setState] = useState<
     | { kind: "loading" }
@@ -472,15 +497,10 @@ function WidgetCard({ pluginId, widget }: { pluginId: string; widget: WidgetDef 
     }
   }, [pluginId, widget]);
 
-  useEffect(() => {
-    const frame = window.requestAnimationFrame(() => {
-      void load();
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [load]);
+  const cardRef = usePluginCardLoad(load);
 
   return (
-    <Card className="min-w-0">
+    <Card ref={cardRef} className="min-w-0">
       <CardHeader className="border-b-0 pb-0">
         <CardTitle className="break-words text-sm font-medium text-muted-foreground">
           {widget.label}
@@ -601,12 +621,7 @@ function TableCard({ pluginId, table }: { pluginId: string; table: TableDef }) {
     setState({ kind: "ready", rows: result.data.rows, total: result.data.total });
   }, [pluginId, table]);
 
-  useEffect(() => {
-    const frame = window.requestAnimationFrame(() => {
-      void load();
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [load]);
+  const cardRef = usePluginCardLoad(load);
 
   const selectedKey = selected
     ? `${selected.action.id}:${
@@ -617,7 +632,7 @@ function TableCard({ pluginId, table }: { pluginId: string; table: TableDef }) {
     : "closed";
 
   return (
-    <Card id={table.id} className="min-w-0 scroll-mt-4">
+    <Card ref={cardRef} id={table.id} className="min-w-0 scroll-mt-4">
       <CardHeader className="grid gap-2 space-y-0 sm:flex sm:flex-row sm:items-center sm:justify-between">
         <CardTitle className="min-w-0 break-words">{table.label}</CardTitle>
         {state.kind === "ready" ? <Badge variant="secondary">{state.total}</Badge> : null}

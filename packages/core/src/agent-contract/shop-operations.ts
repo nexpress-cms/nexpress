@@ -3,6 +3,7 @@ import { npIsCanonicalSiteId } from "../sites/id-contract.js";
 
 // These sources are present in every saved report, including those from before fulfillment checks.
 const originalShopCheckSources = ["inventory", "returns", "notifications"] as const;
+const additionalShopCheckSources = ["fulfillments", "disputes", "deliveries"] as const;
 
 /** A deterministic, Shop-owned Studio recipe. No provider connection or Gateway scope is required. */
 export const npShopOperationsRecipe = {
@@ -11,7 +12,7 @@ export const npShopOperationsRecipe = {
   configure: "configureOperationsCheck",
   run: "runOperationsCheck",
   schedule: "shop-operations-check",
-  sources: [...originalShopCheckSources, "fulfillments", "disputes"],
+  sources: [...originalShopCheckSources, ...additionalShopCheckSources],
   defaultFulfillmentHours: 24,
   intervals: [15, 60, 240, 1440],
   maxItemsPerSource: 40,
@@ -210,6 +211,23 @@ export function npParseShopDispatchKey(key: unknown): { orderId: string } | null
   if (typeof key !== "string" || !key.startsWith("fulfillment:")) return null;
   const orderId = key.slice("fulfillment:".length);
   return shopUuid.test(orderId) ? { orderId } : null;
+}
+
+export function npParseShopDeliveryKey(
+  key: unknown,
+): { orderId: string; shipmentId: string } | null {
+  if (typeof key !== "string" || key.length > 200) return null;
+  const [prefix, orderId, shipmentId, extra] = key.split(":");
+  if (
+    prefix !== "tracking" ||
+    extra !== undefined ||
+    !orderId ||
+    !shopUuid.test(orderId) ||
+    !shipmentId ||
+    !shopUuid.test(shipmentId)
+  )
+    return null;
+  return { orderId, shipmentId };
 }
 
 export function npIsShopDispatchReview(value: unknown): value is NpShopDispatchReview {
@@ -581,6 +599,8 @@ export interface NpShopCheckReport {
     fulfillments?: NpShopCheckCoverage;
     /** Absent on reports saved before payment dispute checks. */
     disputes?: NpShopCheckCoverage;
+    /** Absent on reports saved before outbound delivery checks. */
+    deliveries?: NpShopCheckCoverage;
   };
   items: NpShopCheckItem[];
   /** Observed urgent items beyond tracking capacity. Bounded reads can miss more. */
@@ -644,6 +664,10 @@ export function npIsShopCheckSettings(value: unknown): value is NpShopCheckSetti
 
 function checkTarget(source: unknown, key: string, href: unknown): boolean {
   if (typeof href !== "string" || href.length > 256) return false;
+  if (source === "deliveries")
+    return (
+      href === "/admin/plugins/shop#shop-tracking-events" && npParseShopDeliveryKey(key) !== null
+    );
   if (source === "disputes")
     return href === "/admin/plugins/shop#shop-payment-disputes" && npIsShopDisputeKey(key);
   if (source === "fulfillments")
@@ -709,7 +733,7 @@ export function npIsShopCheckReport(report: unknown): report is NpShopCheckRepor
     !record(report, ["sequence", "checkedAt", "coverage", "items"], ["untrackedUrgent"]) ||
     !integer(report.sequence, 1) ||
     !timestamp(report.checkedAt) ||
-    !record(report.coverage, [...originalShopCheckSources], ["fulfillments", "disputes"]) ||
+    !record(report.coverage, [...originalShopCheckSources], [...additionalShopCheckSources]) ||
     !Object.values(report.coverage).every(
       (level) => level === "complete" || level === "partial" || level === "unavailable",
     ) ||

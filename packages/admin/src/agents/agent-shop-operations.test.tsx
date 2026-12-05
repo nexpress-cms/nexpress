@@ -55,8 +55,12 @@ it("keeps stale evidence visible without recommending a previous action or claim
   expect(render({ ...report, items: [], coverage: beforeDisputes })).toMatch(
     /Payment disputes<\/dt><dd>Not checked<\/dd>/,
   );
+  const beforeDeliveries = { ...beforeDisputes, disputes: "complete" } as const;
+  const previousCheck = render({ ...report, items: [], coverage: beforeDeliveries });
+  expect(previousCheck).toMatch(/Outbound delivery exceptions<\/dt><dd>Not checked<\/dd>/);
+  expect(previousCheck).not.toContain("No items need follow-up");
   expect(
-    render({ ...report, items: [], coverage: { ...beforeDisputes, disputes: "complete" } }),
+    render({ ...report, items: [], coverage: { ...beforeDeliveries, deliveries: "complete" } }),
   ).toContain("No items need follow-up");
 });
 
@@ -331,18 +335,31 @@ it("opens the exact delayed order from its title and preserves the Shop list for
       returns: "complete",
       notifications: "complete",
       fulfillments: "complete",
+      disputes: "complete",
+      deliveries: "complete",
     },
     items: (["ongoing", "resolved", "unconfirmed"] as const).map((status, index) => {
       const id = index === 0 ? orderId : orderId.slice(0, -1) + index;
       return { ...item, key: `fulfillment:${id}`, label: `Order ${id}`, status };
     }),
   };
+  const shipmentId = "12345678-1234-4123-8123-123456789abd";
+  report.items.push({
+    ...item,
+    source: "deliveries",
+    key: `tracking:${orderId}:${shipmentId}`,
+    href: "/admin/plugins/shop#shop-tracking-events",
+    evidence: `The carrier recorded a delivery exception at ${checkedAt}.`,
+    nextAction: "Review the carrier tracking events.",
+  });
   const html = renderToStaticMarkup(
     <ShopCheckResults dispatchReviewSiteId="default" report={report} />,
   );
   expect(html).toContain(`aria-label="Review dispatch for order ${orderId}"`);
   expect(html.match(/aria-haspopup="dialog"/g)).toHaveLength(1);
   expect(html.match(/href="\/admin\/plugins\/shop#shop-fulfillments"/g)).toHaveLength(2);
+  expect(html).toMatch(/Outbound delivery exceptions<\/dt><dd>Complete<\/dd>/);
+  expect(html).toContain('href="/admin/plugins/shop#shop-tracking-events"');
   expect(renderToStaticMarkup(<ShopCheckResults report={report} />)).not.toContain(
     'aria-haspopup="dialog"',
   );

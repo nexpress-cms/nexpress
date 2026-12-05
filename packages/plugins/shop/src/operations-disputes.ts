@@ -9,6 +9,7 @@ import { getDb, npPluginStorage } from "@nexpress/core/db";
 import { and, asc, eq, gt, inArray, like, lte, or, sql } from "drizzle-orm";
 
 import type { ShopCheckFact, ShopCheckSources } from "./operations-report.js";
+import { readShopOrderBindings } from "./order-bindings.js";
 import type { NpShopStoredOrder } from "./order-contract.js";
 import { NP_SHOP_PLUGIN_ID, type NpShopTransaction } from "./order-draft-service.js";
 import {
@@ -19,7 +20,6 @@ import {
 import {
   npShopPaymentDisputesMatchOrder,
   npShopPaymentDisputesRequireReview,
-  readDisputeOrderBindings,
   readDisputeRowsForOrder,
   requirePaymentDisputeAtKey,
 } from "./payment-dispute-service.js";
@@ -128,7 +128,7 @@ export async function readDisputeReview(
   orderId: string,
   report: NpShopCheckReport,
 ): Promise<NpShopDisputeReview> {
-  const orders = await readDisputeOrderBindings(tx, siteId, [orderId]);
+  const orders = await readShopOrderBindings(tx, siteId, [orderId]);
   const rows = await readDisputeRowsForOrder(tx, siteId, orderId, key);
   const limit = npShopPaymentDisputeLimits.maximumPerOrder;
   // The requested key sorts first; the extra row only detects an over-limit group.
@@ -247,7 +247,7 @@ export async function readShopCheckDisputes(
           if (group) group.push(row);
           else byOrder.set(row.orderId, [row]);
         }
-        const orders = await readDisputeOrderBindings(tx, siteId, [...byOrder.keys()]);
+        const orders = await readShopOrderBindings(tx, siteId, [...byOrder.keys()]);
         const holds = new Map<string, OrderHold>();
         const states = new Map<string, NpShopStoredPaymentDispute>();
         let partial = candidates.length > limit;

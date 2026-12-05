@@ -41,9 +41,12 @@ try {
         sequence: 0,
       });
       assert.equal(checked.report?.sequence, 1);
-      for (const source of ["inventory", "returns", "notifications", "fulfillments", "disputes"])
+      assert.ok(recipe.sources.includes("deliveries"));
+      for (const source of recipe.sources)
         assert.equal(checked.report.coverage[source], "complete", source);
-      console.log("Installed Shop recipe completed a store check including payment disputes.");
+      console.log(
+        "Installed Shop recipe completed a store check including outbound delivery exceptions.",
+      );
     });
   } finally {
     await deleteSite(site.id, { cascade: true });

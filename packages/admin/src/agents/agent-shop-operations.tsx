@@ -55,6 +55,7 @@ const sourceNames = {
   returns: "Returns",
   notifications: "Order notifications",
   disputes: "Payment disputes",
+  deliveries: "Outbound delivery exceptions",
 };
 const statusNames = {
   new: "New",
