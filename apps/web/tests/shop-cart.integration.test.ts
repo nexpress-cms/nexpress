@@ -13,6 +13,7 @@ import {
   npIsShopReturnReview,
   npIsShopReturnInventoryResult,
   npShopDispatchReviewActions as dispatchActions,
+  npShopDispatchShipmentActions as shipmentActions,
   npShopOperationsRecipe as recipe,
   npShopReturnInventoryActions as inventoryActions,
   npShopReturnReviewActions as reviewActions,
@@ -36,6 +37,8 @@ import {
   npRequireShopOrderDraft,
   npRequireShopOrder,
   npRequireStoredShopFulfillment,
+  npRequireStoredShopCarrierBooking,
+  npShopCarrierLimits,
   npShopFulfillmentLimits,
   npRequireShopPaymentEvent,
   npRequireShopReturn,
@@ -4022,6 +4025,21 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
       ok: true,
       data: { ...target, status: "awaiting", revision: 1, canStart: false },
     });
+    await expect(
+      withCurrentSite(target.siteId, () =>
+        disputeShop.plugin.actions?.[shipmentActions.review]?.handler(target, context),
+      ),
+    ).resolves.toEqual({
+      ok: true,
+      data: {
+        ...target,
+        revision: 1,
+        status: "awaiting",
+        canStart: false,
+        nextStep: "payment-review",
+        booking: null,
+      },
+    });
 
     const [storedDisputeRow] = await db
       .select({ key: npPluginStorage.key, value: npPluginStorage.value })
@@ -4523,6 +4541,24 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
       row: { id: ids.orderId, fulfillmentRevision: 2 },
       values: { operatorNote: "Handoff ready" },
     };
+    const target = { siteId: "default", key: `fulfillment:${ids.orderId}` };
+    const reviewShipment = () =>
+      withCurrentSite(target.siteId, () =>
+        carrierShop.plugin.actions?.[shipmentActions.review]?.handler(target, actionContext),
+      );
+    expect(carrierShop.plugin.actions?.[shipmentActions.ship]).toBeUndefined();
+    expect(await reviewShipment()).toEqual({
+      ok: true,
+      data: {
+        ...target,
+        revision: 2,
+        status: "processing",
+        canStart: false,
+        nextStep: "carrier-workflow",
+        booking: null,
+      },
+    });
+    expect(bookShipmentWithParcels).not.toHaveBeenCalled();
     expect(
       await withCurrentSite("default", () =>
         carrierShop.plugin.actions?.bookCarrierShipment?.handler(carrierAction, actionContext),
@@ -4541,6 +4577,63 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
       providerErrorCode: "provider-timeout",
     });
     expect(JSON.stringify(pendingCarrier)).not.toContain("private destination must never escape");
+    const booking = npRequireStoredShopCarrierBooking(pendingCarrier?.value);
+    const newer = Array.from({ length: npShopCarrierLimits.adminListSize }, () => {
+      const orderId = randomUUID();
+      return {
+        pluginId: "shop",
+        siteId: target.siteId,
+        key: `carrier-booking:${orderId}`,
+        value: { ...booking, id: randomUUID(), orderId },
+        updatedAt: new Date(Date.parse(booking.updatedAt) + 1000),
+        expiresAt: new Date(booking.purgeAt),
+      };
+    });
+    await db.insert(npPluginStorage).values(newer);
+    expect(
+      await withCurrentSite(target.siteId, () =>
+        carrierShop.plugin.actions?.recentCarrierBookings?.handler(undefined, actionContext),
+      ),
+    ).toMatchObject({
+      ok: true,
+      data: {
+        total: newer.length + 1,
+        rows: expect.not.arrayContaining([expect.objectContaining({ shipmentId: booking.id })]),
+      },
+    });
+    expect(await reviewShipment()).toEqual({
+      ok: true,
+      data: {
+        ...target,
+        revision: 2,
+        status: "processing",
+        canStart: false,
+        nextStep: "carrier-booking",
+        booking: { shipmentId: booking.id, status: "pending" },
+      },
+    });
+    const bookingRow = and(
+      eq(npPluginStorage.pluginId, "shop"),
+      eq(npPluginStorage.siteId, target.siteId),
+      eq(npPluginStorage.key, `carrier-booking:${ids.orderId}`),
+    );
+    await db
+      .update(npPluginStorage)
+      .set({ value: { ...booking, fulfillmentRevision: 1 } })
+      .where(bookingRow);
+    expect(await reviewShipment()).toMatchObject({ ok: false });
+    expect(bookShipmentWithParcels).toHaveBeenCalledTimes(1);
+    await db.update(npPluginStorage).set({ value: booking }).where(bookingRow);
+    await db.delete(npPluginStorage).where(
+      and(
+        eq(npPluginStorage.pluginId, "shop"),
+        eq(npPluginStorage.siteId, target.siteId),
+        inArray(
+          npPluginStorage.key,
+          newer.map((row) => row.key),
+        ),
+      ),
+    );
     const [lockedParcels] = await db
       .select({ value: npPluginStorage.value })
       .from(npPluginStorage)
@@ -6057,6 +6150,36 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
     });
     expect(paymentOnlyShop.runtime.carrierAdapter).toBeNull();
     expect(paymentOnlyShop.runtime.carrierParcelAdapter).toBeNull();
+    const target = { siteId: "default", key: `fulfillment:${ids.orderId}` };
+    expect(
+      await withCurrentSite(target.siteId, () =>
+        paymentOnlyShop.plugin.actions?.[shipmentActions.review]?.handler(target, actionContext),
+      ),
+    ).toEqual({
+      ok: true,
+      data: {
+        ...target,
+        revision: 2,
+        status: "processing",
+        canStart: false,
+        nextStep: "carrier-booking",
+        booking: { shipmentId, status: "provider-confirmed" },
+      },
+    });
+    expect(
+      await withCurrentSite(target.siteId, () =>
+        paymentOnlyShop.plugin.actions?.[shipmentActions.ship]?.handler(
+          {
+            ...target,
+            revision: 2,
+            confirmed: true,
+            carrier: "Parcel Co",
+            trackingNumber: "UNAUTHORIZED-REPLACEMENT",
+          },
+          actionContext,
+        ),
+      ),
+    ).toMatchObject({ ok: false });
     expect(
       await withCurrentSite("default", () =>
         paymentOnlyShop.plugin.actions?.bookCarrierShipment?.handler(
@@ -6888,7 +7011,7 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
     const db = await getTestDb();
     const { siteId, staff, dispatch, payOrder, enableCheck } = await setupShopOperationsCheck();
     const colleague = { kind: "staff", userId: (await seedUser()).userId } as const;
-    const { orderId } = await payOrder({ variantSku: null, quantity: 1 });
+    const { orderId, owner } = await payOrder({ variantSku: null, quantity: 1 });
     const target = { siteId, key: `fulfillment:${orderId}` };
     const [record] = await db
       .select()
@@ -6945,6 +7068,17 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
 
     const awaiting = { ...target, status: "awaiting", revision: 1, canStart: true };
     expect(await dispatch(dispatchActions.review, target)).toEqual({ ok: true, data: awaiting });
+    expect(await dispatch(shipmentActions.review, target)).toEqual({
+      ok: true,
+      data: { ...awaiting, nextStep: "prepare", booking: null },
+    });
+    const shipment = {
+      ...target,
+      carrier: "Parcel Co",
+      trackingNumber: "TEST-TRACK",
+      confirmed: true,
+    };
+    expect((await dispatch(shipmentActions.ship, { ...shipment, revision: 1 })).ok).toBe(false);
     const start = { ...target, revision: awaiting.revision };
     const plugin = { kind: "plugin", pluginId: "other" } as const;
     expect((await dispatch(dispatchActions.review, target, plugin)).ok).toBe(false);
@@ -6961,6 +7095,7 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
     expect((await dispatch(dispatchActions.start, { ...start, siteId: otherSite.siteId })).ok).toBe(
       false,
     );
+    expect((await dispatch(shipmentActions.review, otherSite)).ok).toBe(false);
 
     const results = await Promise.all(
       [staff, colleague].map((caller) => dispatch(dispatchActions.start, start, caller)),
@@ -6991,20 +7126,70 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
       evidence: expect.stringContaining(fulfillment.createdAt),
     });
     expect(ongoing?.evidence).toMatch(/processing/i);
-    expect(
-      await dispatch("shipFulfillment", {
-        row: { id: orderId, fulfillmentRevision: processing.revision },
-        values: { carrier: "Parcel Co", trackingNumber: "TEST-TRACK", operatorNote: "" },
-      }),
-    ).toMatchObject({ ok: true });
-    expect(await dispatch(dispatchActions.review, target)).toEqual({
+    expect(await dispatch(shipmentActions.review, target)).toEqual({
       ok: true,
-      data: { ...target, revision: 3, status: "shipped", canStart: false },
+      data: { ...processing, nextStep: "manual-shipment", booking: null },
     });
-    expect(item(await check(2))).toMatchObject({
+    const confirmed = { ...shipment, revision: processing.revision };
+    expect((await dispatch(shipmentActions.ship, { ...confirmed, confirmed: false })).ok).toBe(
+      false,
+    );
+    expect((await dispatch(shipmentActions.ship, { ...confirmed, trackingNumber: "" })).ok).toBe(
+      false,
+    );
+    expect(
+      (await dispatch(shipmentActions.ship, { ...confirmed, siteId: otherSite.siteId })).ok,
+    ).toBe(false);
+    expect((await dispatch(shipmentActions.ship, confirmed, plugin)).ok).toBe(false);
+    const sidecar = () =>
+      db
+        .select({ key: npPluginStorage.key })
+        .from(npPluginStorage)
+        .where(like(npPluginStorage.key, `order-private:%:${orderId}`));
+    expect(await sidecar()).toHaveLength(1);
+    const submissions = await Promise.all(
+      [staff, colleague].map((caller) => dispatch(shipmentActions.ship, confirmed, caller)),
+    );
+    const shipped = { ...target, revision: 3, status: "shipped", canStart: false };
+    expect(submissions.filter((result) => result.ok).map((result) => result.data)).toEqual([
+      shipped,
+    ]);
+    expect(
+      await db
+        .select({ actor: npAuditEvents.actorUserId })
+        .from(npAuditEvents)
+        .where(
+          and(
+            eq(npAuditEvents.action, "shop.fulfillment.ship"),
+            eq(npAuditEvents.targetId, orderId),
+          ),
+        ),
+    ).toEqual([{ actor: submissions[0]!.ok ? staff.userId : colleague.userId }]);
+    expect(await sidecar()).toHaveLength(0);
+    expect(await orderCall("GET", { ...owner, orderId })).toMatchObject({
+      body: {
+        order: {
+          privateDataStatus: "redacted",
+          customer: null,
+          shipping: null,
+          fulfillment: {
+            status: "shipped",
+            carrier: shipment.carrier,
+            trackingNumber: shipment.trackingNumber,
+          },
+        },
+      },
+    });
+    expect(await dispatch(shipmentActions.review, target)).toEqual({
+      ok: true,
+      data: { ...shipped, nextStep: "closed", booking: null },
+    });
+    const resolved = item(await check(2));
+    expect(resolved).toMatchObject({
       status: "resolved",
       firstSeenAt: first.report?.checkedAt,
     });
+    expect(JSON.stringify(resolved)).not.toContain(shipment.trackingNumber);
   });
 
   it("reviews and decides exact returns from the Shop operations check", async () => {

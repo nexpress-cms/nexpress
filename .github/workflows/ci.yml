@@ -482,6 +482,10 @@ jobs:
           node "$GITHUB_WORKSPACE/.github/scripts/check-scaffold-agent-foundation.mjs" \
             "$RUNNER_TEMP/scaffold/smoke-app"
 
+      - name: Check Shop operations in the installed project
+        working-directory: ${{ runner.temp }}/scaffold/smoke-app
+        run: pnpm exec tsx --input-type=module < "$GITHUB_WORKSPACE/.github/scripts/check-scaffold-shop.mjs"
+
       - name: Build generated scaffold
         run: |
           cd "$RUNNER_TEMP/scaffold/smoke-app"

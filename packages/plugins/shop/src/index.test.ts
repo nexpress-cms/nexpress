@@ -97,6 +97,8 @@ describe("shop factory", () => {
       { id: "saveOperationsReplenishmentPlan", kind: "action" },
       { id: "reviewOperationsDispatch", kind: "action" },
       { id: "startOperationsDispatch", kind: "action" },
+      { id: "reviewOperationsShipment", kind: "action" },
+      { id: "recordOperationsShipment", kind: "action" },
       { id: "reviewOperationsReturn", kind: "action" },
       { id: "decideOperationsReturn", kind: "action" },
       { id: "reviewOperationsReturnReceipt", kind: "action" },
@@ -991,6 +993,10 @@ describe("shop factory", () => {
       ]),
     );
     expect(shop.plugin.actions?.shipFulfillment).toBeUndefined();
+    expect(shop.plugin.actions?.recordOperationsShipment).toBeUndefined();
+    const followUps = shop.plugin.admin?.studioRecipes?.[0]?.followUpActionIds;
+    expect(followUps).toContain("reviewOperationsShipment");
+    expect(followUps).not.toContain("recordOperationsShipment");
     expect(shop.plugin.manifest.provides.adminExtensions).toEqual(
       expect.arrayContaining([
         "dashboard:shop-carrier-bookings",

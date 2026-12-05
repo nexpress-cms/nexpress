@@ -1,6 +1,9 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 
-import type { NpShopReturnInventoryEvidence } from "@nexpress/core/agent-contract";
+import type {
+  NpShopDispatchShipmentReview,
+  NpShopReturnInventoryEvidence,
+} from "@nexpress/core/agent-contract";
 import { getDb, npAuditEvents, npPluginStorage } from "@nexpress/core/db";
 import { npIsCanonicalSiteId, requireSiteId } from "@nexpress/core/sites";
 import {
@@ -5582,7 +5585,16 @@ function packingAllowsDispatchStart(
   );
 }
 
-export async function npReadShopDispatchForReview(orderId: string, expectedSiteId: string) {
+async function withDispatchReview<T>(
+  orderId: string,
+  expectedSiteId: string,
+  read: (
+    tx: NpShopTransaction,
+    siteId: string,
+    fulfillment: NpShopStoredFulfillment,
+    order: NpShopStoredOrder,
+  ) => Promise<T>,
+): Promise<T> {
   const siteId = await requireDispatchSite(expectedSiteId);
   return getDb().transaction(
     async (tx) => {
@@ -5594,21 +5606,116 @@ export async function npReadShopDispatchForReview(orderId: string, expectedSiteI
           "fulfillment_not_found",
           "The selected order is unavailable.",
         );
-      const { status, revision } = fulfillment;
-      const canStart =
-        status === "awaiting" &&
-        order.status === "paid" &&
-        !(await readFulfillmentPaymentHold(tx, siteId, orderId)) &&
-        (await npShopPaymentDisputeAllowsAdminActions(tx, siteId, order)) &&
-        !(await readStoredCarrierBooking(tx, siteId, orderId)) &&
-        packingAllowsDispatchStart(
-          fulfillment,
-          await readAdminPackingWork(tx, siteId, "outbound", orderId),
-        );
-      return { status, revision, canStart };
+      return read(tx, siteId, fulfillment, order);
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },
   );
+}
+
+async function paymentAllowsDispatch(
+  tx: NpShopTransaction,
+  siteId: string,
+  order: NpShopStoredOrder,
+) {
+  return (
+    order.status === "paid" &&
+    !(await readFulfillmentPaymentHold(tx, siteId, order.id)) &&
+    (await npShopPaymentDisputeAllowsAdminActions(tx, siteId, order))
+  );
+}
+
+export async function npReadShopDispatchForReview(orderId: string, expectedSiteId: string) {
+  return withDispatchReview(orderId, expectedSiteId, async (tx, siteId, fulfillment, order) => {
+    const { status, revision } = fulfillment;
+    const canStart =
+      status === "awaiting" &&
+      (await paymentAllowsDispatch(tx, siteId, order)) &&
+      !(await readStoredCarrierBooking(tx, siteId, orderId)) &&
+      packingAllowsDispatchStart(
+        fulfillment,
+        await readAdminPackingWork(tx, siteId, "outbound", orderId),
+      );
+    return { status, revision, canStart };
+  });
+}
+
+export async function npReadShopShipmentForReview(
+  runtime: NpShopRuntime,
+  orderId: string,
+  expectedSiteId: string,
+) {
+  return withDispatchReview<Omit<NpShopDispatchShipmentReview, "siteId" | "key">>(
+    orderId,
+    expectedSiteId,
+    async (tx, siteId, fulfillment, order) => {
+      const { status, revision } = fulfillment;
+      const state = { status, revision, booking: null, canStart: false };
+      if (status === "shipped" || status === "cancelled") return { ...state, nextStep: "closed" };
+      const booking = await readStoredCarrierBooking(tx, siteId, orderId);
+      if (booking) {
+        if (
+          status !== "processing" ||
+          booking.status === "completed" ||
+          booking.fulfillmentRevision !== revision ||
+          booking.purgeAt !== fulfillment.purgeAt
+        )
+          throw new NpShopCarrierConflictError(
+            "carrier_manual_review",
+            "The carrier booking no longer matches this fulfillment.",
+          );
+        return {
+          ...state,
+          nextStep: "carrier-booking",
+          booking: { shipmentId: booking.id, status: booking.status },
+        };
+      }
+      if (!(await paymentAllowsDispatch(tx, siteId, order)))
+        return { ...state, nextStep: "payment-review" };
+      const work = await readAdminPackingWork(tx, siteId, "outbound", orderId);
+      if (status === "awaiting") {
+        const canStart = packingAllowsDispatchStart(fulfillment, work);
+        return { ...state, canStart, nextStep: canStart ? "prepare" : "packing-review" };
+      }
+      const parcel = await readStoredFulfillmentParcels(tx, siteId, orderId);
+      if (
+        work === "invalid" ||
+        parcel?.lockedShipmentId ||
+        (work && !packingWorkMatchesOutboundAdminSource(work, order, fulfillment, parcel, null))
+      )
+        return { ...state, nextStep: "packing-review" };
+      const identity = {
+        target: "outbound",
+        orderId,
+        exchangeId: null,
+        purgeAt: order.purgeAt,
+      } as const;
+      if (runtime.carrierAdapter) {
+        const parcelAware = runtime.carrierParcelAdapter !== null;
+        const needsPacking =
+          (parcelAware &&
+            (!parcel ||
+              parcel.fulfillmentRevision !== revision ||
+              parcel.purgeAt !== order.purgeAt)) ||
+          !packingWorkAllowsCarrierShipment(work, parcelAware, null, identity);
+        return { ...state, nextStep: needsPacking ? "packing-review" : "carrier-workflow" };
+      }
+      return {
+        ...state,
+        nextStep: packingWorkAllowsManualShipment(work, identity)
+          ? "manual-shipment"
+          : "packing-review",
+      };
+    },
+  );
+}
+
+function requirePaidDispatch(order: NpShopStoredOrder, fulfillment: NpShopStoredFulfillment) {
+  requireRetainedDispatch(fulfillment);
+  if (order.status !== "paid")
+    throw new NpShopFulfillmentConflictError(
+      "fulfillment_terminal",
+      "The selected order is no longer paid.",
+    );
 }
 
 export async function npProcessShopFulfillment(
@@ -5619,14 +5726,7 @@ export async function npProcessShopFulfillment(
   const siteId = await requireDispatchSite(reviewedSiteId);
   return getDb().transaction(async (tx) => {
     const source = await readFulfillmentForAction(tx, siteId, input.orderId);
-    if (reviewedSiteId !== undefined) {
-      requireRetainedDispatch(source.fulfillment);
-      if (source.order.status !== "paid")
-        throw new NpShopFulfillmentConflictError(
-          "fulfillment_terminal",
-          "The selected order is no longer paid.",
-        );
-    }
+    if (reviewedSiteId !== undefined) requirePaidDispatch(source.order, source.fulfillment);
     let current = source.fulfillment;
     let order = source.order;
     if (await readStoredCarrierBooking(tx, siteId, input.orderId, true)) {
@@ -5704,8 +5804,9 @@ export async function npProcessShopFulfillment(
 export async function npShipShopFulfillment(
   input: NpShopFulfillmentShipInput,
   staffUserId: string,
+  reviewedSiteId?: string,
 ): Promise<NpShopFulfillment> {
-  const siteId = await requireSiteId();
+  const siteId = await requireDispatchSite(reviewedSiteId);
   return getDb().transaction(async (tx) => {
     const { fulfillment: current, order } = await readFulfillmentForAction(
       tx,
@@ -5727,6 +5828,14 @@ export async function npShipShopFulfillment(
         "The fulfillment is already shipped or cancelled after refund.",
       );
     }
+    if (reviewedSiteId !== undefined) {
+      requirePaidDispatch(order, current);
+      if (current.status !== "processing" || parcelSnapshot?.lockedShipmentId)
+        throw new NpShopFulfillmentConflictError(
+          "fulfillment_terminal",
+          "The selected fulfillment must be processing and free of carrier locks.",
+        );
+    }
     await consumeShopPackingWork(
       tx,
       siteId,
@@ -5742,6 +5851,7 @@ export async function npShipShopFulfillment(
       },
       null,
       staffUserId,
+      reviewedSiteId === undefined,
     );
     const now = new Date().toISOString();
     const next = {
@@ -9613,6 +9723,7 @@ async function consumeShopPackingWork(
   source: NpShopLockedPackingWorkSource,
   shipmentId: string | null,
   staffUserId: string | null,
+  allowConsumedReplay = true,
 ): Promise<NpShopStoredPackingWork | null> {
   const current = await npReadStoredShopPackingWork(
     tx,
@@ -9645,12 +9756,16 @@ async function consumeShopPackingWork(
     return current;
   }
   if (current.status === "consumed") {
-    if (current.attachedShipmentId === shipmentId && packingWorkMatchesSnapshot(current, source)) {
+    if (
+      allowConsumedReplay &&
+      current.attachedShipmentId === shipmentId &&
+      packingWorkMatchesSnapshot(current, source)
+    ) {
       return current;
     }
     throw new NpShopPackingWorkConflictError(
       "packing_work_shipment_conflict",
-      "The packing work was consumed by a different shipment transition.",
+      "The packing work has already been consumed by a shipment transition.",
     );
   }
   if (current.status !== "active" || !packingWorkMatchesSnapshot(current, source)) {

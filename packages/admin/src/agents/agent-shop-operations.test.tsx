@@ -1,7 +1,11 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
-import type { NpShopCheckReport } from "@nexpress/core/agent-contract";
+import type {
+  NpShopCheckReport,
+  NpShopDispatchShipmentReview,
+} from "@nexpress/core/agent-contract";
 import { ShopCheckResults } from "./agent-shop-operations.js";
+import { ShopDispatchShipment } from "./shop-dispatch-shipment.js";
 
 vi.mock("next/link", () => ({ default: "a" }));
 
@@ -259,5 +263,47 @@ it("opens the exact delayed order from its title and preserves the Shop list for
   expect(html.match(/href="\/admin\/plugins\/shop#shop-fulfillments"/g)).toHaveLength(2);
   expect(renderToStaticMarkup(<ShopCheckResults report={report} />)).not.toContain(
     'aria-haspopup="dialog"',
+  );
+});
+
+it("shows manual shipment confirmation only for an eligible order with the staff action installed", () => {
+  const review: NpShopDispatchShipmentReview = {
+    siteId: "default",
+    key: "fulfillment:12345678-1234-4123-8123-123456789abc",
+    status: "processing",
+    revision: 2,
+    canStart: false,
+    nextStep: "manual-shipment",
+    booking: null,
+  };
+  const render = (current: NpShopDispatchShipmentReview, manual: boolean) =>
+    renderToStaticMarkup(
+      <ShopDispatchShipment
+        review={current}
+        pending={false}
+        onRecord={manual ? vi.fn() : undefined}
+      />,
+    );
+  const form = render(review, true);
+  expect(form).toContain("Tracking number");
+  expect(form).toContain('type="checkbox"');
+  expect(form).toContain("I confirm the goods have shipped");
+  expect(form).toContain("Record shipment");
+  expect(render(review, false)).not.toContain("<form");
+
+  const booking = {
+    shipmentId: "12345678-1234-4123-8123-123456789abd",
+    status: "pending",
+  } as const;
+  const booked = render({ ...review, nextStep: "carrier-booking", booking }, true);
+  expect(booked).toContain("View carrier booking");
+  expect(booked).toContain(booking.shipmentId);
+  expect(booked).toContain("Pending carrier confirmation");
+  expect(booked).not.toContain("<form");
+  expect(render({ ...review, nextStep: "payment-review" }, true)).toContain(
+    "payment, refund, or dispute",
+  );
+  expect(render({ ...review, nextStep: "packing-review" }, true)).toContain(
+    "packing work and parcels",
   );
 });

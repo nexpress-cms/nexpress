@@ -240,15 +240,20 @@ function ReplenishmentPlanForm({
   );
 }
 
+type DispatchShipmentAccess = { siteId: string; manual: boolean };
+
 function ShopCheckItemTitle({
   item,
   dispatchReviewSiteId,
+  dispatchShipment,
 }: {
   item: NpShopCheckReport["items"][number];
   dispatchReviewSiteId?: string;
+  dispatchShipment?: DispatchShipmentAccess;
 }) {
+  const siteId = dispatchShipment?.siteId ?? dispatchReviewSiteId;
   if (
-    dispatchReviewSiteId &&
+    siteId &&
     item.source === "fulfillments" &&
     (item.status === "new" || item.status === "ongoing")
   ) {
@@ -256,10 +261,12 @@ function ShopCheckItemTitle({
     if (target)
       return (
         <ShopDispatchReview
-          siteId={dispatchReviewSiteId}
+          siteId={siteId}
           itemKey={item.key}
           orderId={target.orderId}
           href={item.href}
+          canPrepare={dispatchReviewSiteId === siteId}
+          shipment={dispatchShipment}
         />
       );
   }
@@ -276,6 +283,7 @@ export function ShopCheckResults({
   report,
   onSaveReplenishmentPlan,
   dispatchReviewSiteId,
+  dispatchShipment,
   notificationRetrySiteId,
   returnReviewSiteId,
   returnReceiptSiteId,
@@ -284,6 +292,7 @@ export function ShopCheckResults({
   report: NpShopCheckReport;
   onSaveReplenishmentPlan?: (key: string, plan: NpShopReplenishmentPlan) => Promise<boolean>;
   dispatchReviewSiteId?: string;
+  dispatchShipment?: DispatchShipmentAccess;
   notificationRetrySiteId?: string;
   returnReviewSiteId?: string;
   returnReceiptSiteId?: string;
@@ -370,7 +379,11 @@ export function ShopCheckResults({
                         </Badge>
                       ) : null}
                     </div>
-                    <ShopCheckItemTitle item={item} dispatchReviewSiteId={dispatchReviewSiteId} />
+                    <ShopCheckItemTitle
+                      item={item}
+                      dispatchReviewSiteId={dispatchReviewSiteId}
+                      dispatchShipment={dispatchShipment}
+                    />
                     <p>
                       {item.status === "unconfirmed" ? <strong>Last known evidence </strong> : null}
                       {item.evidence}
@@ -444,6 +457,7 @@ export function ShopCheckResults({
 export function AgentShopOperationsView({
   siteId,
   dispatchReviewAvailable = false,
+  dispatchShipment,
   replenishmentPlanAvailable = false,
   notificationRetryAvailable = false,
   returnReviewAvailable = false,
@@ -452,6 +466,7 @@ export function AgentShopOperationsView({
 }: {
   siteId: string;
   dispatchReviewAvailable?: boolean;
+  dispatchShipment?: { manual: boolean };
   replenishmentPlanAvailable?: boolean;
   notificationRetryAvailable?: boolean;
   returnReviewAvailable?: boolean;
@@ -579,6 +594,7 @@ export function AgentShopOperationsView({
               }
               notificationRetrySiteId={notificationRetryAvailable ? siteId : undefined}
               dispatchReviewSiteId={dispatchReviewAvailable ? siteId : undefined}
+              dispatchShipment={dispatchShipment && { siteId, ...dispatchShipment }}
               returnReviewSiteId={returnReviewAvailable ? siteId : undefined}
               returnReceiptSiteId={returnReceiptAvailable ? siteId : undefined}
               returnInventorySiteId={returnInventoryAvailable ? siteId : undefined}

@@ -2,7 +2,9 @@ import {
   npIsShopCheckSettings,
   npParseShopDispatchKey,
   npShopDispatchReviewActions,
+  npShopDispatchShipmentActions,
   type NpShopDispatchReview,
+  type NpShopDispatchShipmentReview,
   npIsShopCheckState,
   npIsShopReplenishmentPlan,
   npShopReplenishmentPlanAction,
@@ -29,6 +31,7 @@ import { requireSiteId, withCurrentSite } from "@nexpress/core/sites";
 import type { NpPluginContext } from "@nexpress/plugin-sdk";
 import { and, eq, sql } from "drizzle-orm";
 
+import { npRequireShopFulfillmentShipInput } from "./fulfillment-contract.js";
 import { composeShopCheckReport } from "./operations-report.js";
 import { readShopCheckSources } from "./operations-sources.js";
 import { NP_SHOP_PLUGIN_ID } from "./order-draft-service.js";
@@ -36,6 +39,8 @@ import {
   npApproveShopReturn,
   npProcessShopFulfillment,
   npReadShopDispatchForReview,
+  npReadShopShipmentForReview,
+  npShipShopFulfillment,
   npReadShopReturnForReceipt,
   npReadShopReturnForInventory,
   npCompleteShopReturnInventory,
@@ -357,6 +362,33 @@ async function startDispatch(input: unknown, staffUserId: string): Promise<NpSho
   return { siteId: target.siteId, key: target.key, revision, status, canStart: false };
 }
 
+async function reviewShipment(
+  runtime: NpShopRuntime,
+  input: unknown,
+): Promise<NpShopDispatchShipmentReview> {
+  if (!hasKeys(input, ["siteId", "key"])) throw new NpValidationError(invalidMessage, []);
+  const target = staffTarget(input, npParseShopDispatchKey);
+  const review = await npReadShopShipmentForReview(runtime, target.orderId, target.siteId);
+  return { siteId: target.siteId, key: target.key, ...review };
+}
+
+async function recordShipment(input: unknown, staffUserId: string): Promise<NpShopDispatchReview> {
+  if (
+    !hasKeys(input, ["siteId", "key", "revision", "carrier", "trackingNumber", "confirmed"]) ||
+    input.confirmed !== true ||
+    !counter(input.revision) ||
+    input.revision < 1
+  )
+    throw new NpValidationError(invalidMessage, []);
+  const target = staffTarget(input, npParseShopDispatchKey);
+  const shipment = npRequireShopFulfillmentShipInput({
+    row: { id: target.orderId, fulfillmentRevision: input.revision },
+    values: { carrier: input.carrier, trackingNumber: input.trackingNumber, operatorNote: null },
+  });
+  const { status, revision } = await npShipShopFulfillment(shipment, staffUserId, target.siteId);
+  return { siteId: target.siteId, key: target.key, status, revision, canStart: false };
+}
+
 async function reviewReturn(input: unknown): Promise<NpShopReturnReview> {
   if (!hasKeys(input, ["siteId", "key"])) throw new NpValidationError(invalidMessage, []);
   const target = staffTarget(input, npParseShopReturnReviewKey);
@@ -487,6 +519,10 @@ export function createShopCheckActions(runtime: NpShopRuntime) {
     [npShopReplenishmentPlanAction]: staffAction(saveReplenishmentPlan),
     [npShopDispatchReviewActions.review]: staffAction(reviewDispatch),
     [npShopDispatchReviewActions.start]: staffAction(startDispatch),
+    [npShopDispatchShipmentActions.review]: staffAction((input) => reviewShipment(runtime, input)),
+    ...(!runtime.carrierAdapter
+      ? { [npShopDispatchShipmentActions.ship]: staffAction(recordShipment) }
+      : {}),
     [npShopReturnReviewActions.review]: staffAction(reviewReturn),
     [npShopReturnReviewActions.decide]: staffAction(decideReturn),
     [npShopReturnReceiptActions.review]: staffAction(reviewReturnReceipt),
