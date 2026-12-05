@@ -1492,7 +1492,7 @@ async function readStoredRefund(
 type NpShopAdminPackingWorkState = NpShopStoredPackingWork | "invalid" | null;
 
 async function readAdminPackingWork(
-  db: ReturnType<typeof getDb>,
+  db: ReturnType<typeof getDb> | NpShopTransaction,
   siteId: string,
   target: NpShopPackingWorkTarget,
   orderId: string,
@@ -5373,6 +5373,21 @@ export async function npRefundShopOrder(
   });
 }
 
+async function readFulfillmentPaymentHold(
+  tx: NpShopTransaction,
+  siteId: string,
+  orderId: string,
+  forUpdate = false,
+): Promise<string | null> {
+  const refund = await readStoredRefund(tx, siteId, orderId, forUpdate);
+  if (refund && refund.status !== "refunded")
+    return "Fulfillment cannot change while a full refund requires provider or operator reconciliation.";
+  const adjustment = await npReadStoredShopPaymentAdjustment(tx, siteId, orderId, forUpdate);
+  return adjustment?.status === "manual-review"
+    ? "Fulfillment cannot change while a provider-initiated payment adjustment requires reconciliation."
+    : null;
+}
+
 async function readFulfillmentForAction(
   tx: NpShopTransaction,
   siteId: string,
@@ -5386,20 +5401,8 @@ async function readFulfillmentForAction(
     );
   }
   await lockOrder(tx, siteId, candidate.ownerSegment, orderId);
-  const refund = await readStoredRefund(tx, siteId, orderId, true);
-  if (refund && refund.status !== "refunded") {
-    throw new NpShopFulfillmentConflictError(
-      "fulfillment_terminal",
-      "Fulfillment cannot change while a full refund requires provider or operator reconciliation.",
-    );
-  }
-  const paymentAdjustment = await npReadStoredShopPaymentAdjustment(tx, siteId, orderId, true);
-  if (paymentAdjustment?.status === "manual-review") {
-    throw new NpShopFulfillmentConflictError(
-      "fulfillment_terminal",
-      "Fulfillment cannot change while a provider-initiated payment adjustment requires reconciliation.",
-    );
-  }
+  const hold = await readFulfillmentPaymentHold(tx, siteId, orderId, true);
+  if (hold) throw new NpShopFulfillmentConflictError("fulfillment_terminal", hold);
   const locked = await readStoredFulfillment(tx, siteId, orderId, true);
   if (!locked) {
     throw new NpShopFulfillmentConflictError(
@@ -5543,13 +5546,87 @@ export async function npSaveShopFulfillmentParcels(
   });
 }
 
+async function requireDispatchSite(expectedSiteId?: string): Promise<string> {
+  const siteId = await requireSiteId();
+  if (expectedSiteId !== undefined && expectedSiteId !== siteId)
+    throw new NpShopFulfillmentConflictError(
+      "fulfillment_not_found",
+      "The selected order is unavailable.",
+    );
+  return siteId;
+}
+
+function requireRetainedDispatch(
+  fulfillment: NpShopStoredFulfillment | null,
+): asserts fulfillment is NpShopStoredFulfillment {
+  if (!fulfillment || Date.parse(fulfillment.purgeAt) <= Date.now())
+    throw new NpShopFulfillmentConflictError(
+      "fulfillment_not_found",
+      "The selected order is unavailable.",
+    );
+}
+
+function packingAllowsDispatchStart(
+  fulfillment: NpShopStoredFulfillment,
+  packingWork: NpShopAdminPackingWorkState,
+): boolean {
+  return (
+    packingWork === null ||
+    (packingWork !== "invalid" &&
+      packingWorkAllowsUnattachedFallback(packingWork, {
+        target: "outbound",
+        orderId: fulfillment.orderId,
+        exchangeId: null,
+        purgeAt: fulfillment.purgeAt,
+      }))
+  );
+}
+
+export async function npReadShopDispatchForReview(orderId: string, expectedSiteId: string) {
+  const siteId = await requireDispatchSite(expectedSiteId);
+  return getDb().transaction(
+    async (tx) => {
+      const fulfillment = await readStoredFulfillment(tx, siteId, orderId);
+      requireRetainedDispatch(fulfillment);
+      const order = await readStoredOrderForUpdate(tx, siteId, fulfillment.ownerSegment, orderId);
+      if (!order || !fulfillmentMatchesOrder(fulfillment, order))
+        throw new NpShopFulfillmentConflictError(
+          "fulfillment_not_found",
+          "The selected order is unavailable.",
+        );
+      const { status, revision } = fulfillment;
+      const canStart =
+        status === "awaiting" &&
+        order.status === "paid" &&
+        !(await readFulfillmentPaymentHold(tx, siteId, orderId)) &&
+        (await npShopPaymentDisputeAllowsAdminActions(tx, siteId, order)) &&
+        !(await readStoredCarrierBooking(tx, siteId, orderId)) &&
+        packingAllowsDispatchStart(
+          fulfillment,
+          await readAdminPackingWork(tx, siteId, "outbound", orderId),
+        );
+      return { status, revision, canStart };
+    },
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
+}
+
 export async function npProcessShopFulfillment(
   input: NpShopFulfillmentProcessInput,
   staffUserId: string,
+  reviewedSiteId?: string,
 ): Promise<NpShopFulfillment> {
-  const siteId = await requireSiteId();
+  const siteId = await requireDispatchSite(reviewedSiteId);
   return getDb().transaction(async (tx) => {
     const source = await readFulfillmentForAction(tx, siteId, input.orderId);
+    if (reviewedSiteId !== undefined) {
+      requireRetainedDispatch(source.fulfillment);
+      if (source.order.status !== "paid")
+        throw new NpShopFulfillmentConflictError(
+          "fulfillment_terminal",
+          "The selected order is no longer paid.",
+        );
+    }
     let current = source.fulfillment;
     let order = source.order;
     if (await readStoredCarrierBooking(tx, siteId, input.orderId, true)) {
@@ -5572,15 +5649,7 @@ export async function npProcessShopFulfillment(
       input.orderId,
       true,
     );
-    if (
-      packingWork &&
-      !packingWorkAllowsUnattachedFallback(packingWork, {
-        target: "outbound",
-        orderId: order.id,
-        exchangeId: null,
-        purgeAt: order.purgeAt,
-      })
-    ) {
+    if (packingWork && !packingAllowsDispatchStart(current, packingWork)) {
       throw new NpShopPackingWorkConflictError(
         packingWork.status === "manual-review"
           ? "packing_work_manual_review"
@@ -6520,14 +6589,7 @@ export async function npListRecentShopFulfillments(
             paymentDisputeSafe &&
             carrierBooking === null &&
             commercialSourceValid &&
-            packingWork !== "invalid" &&
-            (exactPackingWork === null ||
-              packingWorkAllowsUnattachedFallback(exactPackingWork, {
-                target: "outbound",
-                orderId: fulfillment.orderId,
-                exchangeId: null,
-                purgeAt: fulfillment.purgeAt,
-              })),
+            packingAllowsDispatchStart(fulfillment, packingWork),
           parcelMutationEligible:
             fulfillment.status === "processing" &&
             paymentDisputeSafe &&

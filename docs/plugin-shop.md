@@ -79,6 +79,13 @@ already tracked order visible until it ships or is cancelled. An expired, missin
 unreadable record stays under **Needs confirmation**. Reports saved before fulfillment
 checks show **Not checked** for this source until the next check.
 
+Open the order ID on an active dispatch item to see its current fulfillment status,
+even when the order has dropped out of the Shop dashboard’s 50 most recent fulfillments.
+For an eligible order awaiting fulfillment, choose **Start preparation** to move it
+to processing. If another staff member updates the order first, choose **Reload order
+status** to see the change. Run **Check now** to update the report against the original
+payment time. The item stays open until Shop records shipment or cancellation.
+
 Each signal has 40 tracking places and up to 8 additional places for newly observed urgent
 items. For example, if 40 low-stock items stay open and another SKU sells out, the new
 stockout appears at the top of **Needs action** with its quantity and threshold. The check

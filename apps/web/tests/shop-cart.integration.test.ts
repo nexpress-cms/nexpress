@@ -4,6 +4,7 @@ import {
   runPluginScheduledTask,
   npAuditEvents,
   npNotifications,
+  npSites,
   npPluginStorage,
   withCurrentSite,
 } from "@nexpress/core";
@@ -11,6 +12,7 @@ import {
   npIsShopCheckState,
   npIsShopReturnReview,
   npIsShopReturnInventoryResult,
+  npShopDispatchReviewActions as dispatchActions,
   npShopOperationsRecipe as recipe,
   npShopReturnInventoryActions as inventoryActions,
   npShopReturnReviewActions as reviewActions,
@@ -33,6 +35,8 @@ import {
   npAnalyzeStoredShopOrder,
   npRequireShopOrderDraft,
   npRequireShopOrder,
+  npRequireStoredShopFulfillment,
+  npShopFulfillmentLimits,
   npRequireShopPaymentEvent,
   npRequireShopReturn,
   npListShopProductReviews,
@@ -463,11 +467,11 @@ async function payPendingOrder(
   );
 }
 
-async function setupShopReturnCheck() {
+async function setupShopOperationsCheck() {
   const siteId = "default";
   const staff = {
     kind: "staff",
-    userId: (await seedUser({ email: "return-review@example.com" })).userId,
+    userId: (await seedUser({ email: "shop-operations@example.com" })).userId,
   } as const;
   const shop = createShop({
     payment: {
@@ -486,11 +490,7 @@ async function setupShopReturnCheck() {
     input?: unknown,
     caller: Parameters<typeof dispatchPluginAction>[3] = staff,
   ) => withCurrentSite(siteId, () => dispatchPluginAction("shop", id, input, caller));
-  async function requestReturn(
-    quantity: number,
-    detail: string,
-    line: { variantSku: string | null; quantity: number } = { variantSku: null, quantity },
-  ) {
+  async function payOrder(line: { variantSku: string | null; quantity: number }) {
     const orderId = randomUUID();
     const owner = await createPendingOrder(
       { orderId, draftId: randomUUID(), intentId: randomUUID() },
@@ -505,6 +505,14 @@ async function setupShopReturnCheck() {
         amountMinor: line.quantity * 25_000,
       }),
     ).toMatchObject({ status: 200, body: { receipt: { outcome: "paid" } } });
+    return { orderId, owner };
+  }
+  async function requestReturn(
+    quantity: number,
+    detail: string,
+    line: { variantSku: string | null; quantity: number } = { variantSku: null, quantity },
+  ) {
+    const { orderId, owner } = await payOrder(line);
     expect(
       await dispatch("shipFulfillment", {
         row: { id: orderId, fulfillmentRevision: 1 },
@@ -542,7 +550,7 @@ async function setupShopReturnCheck() {
     });
     return (sequence: number) => checkState(recipe.run, { siteId, revision, sequence });
   }
-  return { siteId, staff, dispatch, requestReturn, enableCheck };
+  return { siteId, staff, dispatch, payOrder, requestReturn, enableCheck };
 }
 
 describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
@@ -4005,6 +4013,15 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
       ok: true,
       data: { rows: [{ id: ids.orderId, processEligible: false }] },
     });
+    const target = { siteId: "default", key: `fulfillment:${ids.orderId}` };
+    await expect(
+      withCurrentSite(target.siteId, () =>
+        disputeShop.plugin.actions?.[dispatchActions.review]?.handler(target, context),
+      ),
+    ).resolves.toMatchObject({
+      ok: true,
+      data: { ...target, status: "awaiting", revision: 1, canStart: false },
+    });
 
     const [storedDisputeRow] = await db
       .select({ key: npPluginStorage.key, value: npPluginStorage.value })
@@ -6867,9 +6884,133 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
     );
   });
 
+  it("starts preparation for an overdue order outside the recent fulfillment list and follows it through shipment", async () => {
+    const db = await getTestDb();
+    const { siteId, staff, dispatch, payOrder, enableCheck } = await setupShopOperationsCheck();
+    const colleague = { kind: "staff", userId: (await seedUser()).userId } as const;
+    const { orderId } = await payOrder({ variantSku: null, quantity: 1 });
+    const target = { siteId, key: `fulfillment:${orderId}` };
+    const [record] = await db
+      .select()
+      .from(npPluginStorage)
+      .where(eq(npPluginStorage.key, target.key));
+    const fulfillment = npRequireStoredShopFulfillment(record?.value);
+    const paidAt = Date.parse(fulfillment.createdAt);
+    const check = await enableCheck();
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.setSystemTime(paidAt + 25 * 3_600_000);
+    // More recently closed fulfillments fill the dashboard without creating overdue work.
+    const listSize = npShopFulfillmentLimits.adminListSize;
+    const updatedAt = new Date();
+    await db.insert(npPluginStorage).values(
+      Array.from({ length: listSize + 1 }, () => {
+        const id = randomUUID();
+        return {
+          pluginId: "shop",
+          siteId,
+          key: `fulfillment:${id}`,
+          updatedAt,
+          expiresAt: new Date(fulfillment.purgeAt),
+          value: {
+            ...fulfillment,
+            orderId: id,
+            revision: 2,
+            status: "cancelled",
+            privateDataStatus: "redacted",
+            updatedAt: updatedAt.toISOString(),
+          },
+        };
+      }),
+    );
+    const recent = await dispatch("recentFulfillments");
+    expect(recent).toMatchObject({
+      ok: true,
+      data: {
+        total: listSize + 2,
+        rows: expect.not.arrayContaining([expect.objectContaining({ id: orderId })]),
+      },
+    });
+    const first = await check(0);
+    const item = (state: typeof first) =>
+      state.report?.items.find((item) => item.key === target.key);
+    expect(item(first)).toMatchObject({
+      status: "new",
+      priority: "urgent",
+      evidence: expect.stringContaining(fulfillment.createdAt),
+    });
+
+    const awaiting = { ...target, status: "awaiting", revision: 1, canStart: true };
+    expect(await dispatch(dispatchActions.review, target)).toEqual({ ok: true, data: awaiting });
+    const start = { ...target, revision: awaiting.revision };
+    const plugin = { kind: "plugin", pluginId: "other" } as const;
+    expect((await dispatch(dispatchActions.review, target, plugin)).ok).toBe(false);
+    expect((await dispatch(dispatchActions.start, start, plugin)).ok).toBe(false);
+    await db.insert(npSites).values({ id: "other-shop", name: "Other shop" });
+    const otherSite = { ...target, siteId: "other-shop" };
+    expect(
+      (
+        await withCurrentSite(otherSite.siteId, () =>
+          dispatchPluginAction("shop", dispatchActions.review, otherSite, staff),
+        )
+      ).ok,
+    ).toBe(false);
+    expect((await dispatch(dispatchActions.start, { ...start, siteId: otherSite.siteId })).ok).toBe(
+      false,
+    );
+
+    const results = await Promise.all(
+      [staff, colleague].map((caller) => dispatch(dispatchActions.start, start, caller)),
+    );
+    const processing = { ...target, revision: 2, status: "processing", canStart: false };
+    expect(results.filter((result) => result.ok).map((result) => result.data)).toEqual([
+      processing,
+    ]);
+    expect(await dispatch(dispatchActions.review, target)).toEqual({ ok: true, data: processing });
+    expect(
+      await db
+        .select({ actor: npAuditEvents.actorUserId })
+        .from(npAuditEvents)
+        .where(
+          and(
+            eq(npAuditEvents.action, "shop.fulfillment.process"),
+            eq(npAuditEvents.targetId, orderId),
+          ),
+        ),
+    ).toEqual([{ actor: results[0]!.ok ? staff.userId : colleague.userId }]);
+
+    vi.setSystemTime(paidAt + 26 * 3_600_000);
+    const ongoing = item(await check(1));
+    expect(ongoing).toMatchObject({
+      status: "ongoing",
+      priority: "urgent",
+      firstSeenAt: first.report?.checkedAt,
+      evidence: expect.stringContaining(fulfillment.createdAt),
+    });
+    expect(ongoing?.evidence).toMatch(/processing/i);
+    expect(
+      await dispatch("shipFulfillment", {
+        row: { id: orderId, fulfillmentRevision: processing.revision },
+        values: { carrier: "Parcel Co", trackingNumber: "TEST-TRACK", operatorNote: "" },
+      }),
+    ).toMatchObject({ ok: true });
+    expect(await dispatch(dispatchActions.review, target)).toEqual({
+      ok: true,
+      data: { ...target, revision: 3, status: "shipped", canStart: false },
+    });
+    expect(item(await check(2))).toMatchObject({
+      status: "resolved",
+      firstSeenAt: first.report?.checkedAt,
+    });
+  });
+
   it("reviews and decides exact returns from the Shop operations check", async () => {
     const db = await getTestDb();
-    const { siteId, staff, dispatch, requestReturn, enableCheck } = await setupShopReturnCheck();
+    const { siteId, staff, dispatch, requestReturn, enableCheck } =
+      await setupShopOperationsCheck();
     const colleague = { kind: "staff", userId: (await seedUser()).userId } as const;
     const approved = await requestReturn(2, "Both handles are chipped");
     const rejected = await requestReturn(1, "Glaze looks uneven");
@@ -7018,7 +7159,8 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
 
   it("receives approved return lines and records manual inventory reconciliation exactly once", async () => {
     const db = await getTestDb();
-    const { siteId, staff, dispatch, requestReturn, enableCheck } = await setupShopReturnCheck();
+    const { siteId, staff, dispatch, requestReturn, enableCheck } =
+      await setupShopOperationsCheck();
     await db.insert(shopProductsVariantsTable).values([
       { parentId: productId, order: 0, name: "Red", sku: "CUP-RED", stockQuantity: 5 },
       { parentId: productId, order: 1, name: "Blue", sku: "CUP-BLUE", stockQuantity: 3 },

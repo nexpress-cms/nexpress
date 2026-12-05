@@ -221,3 +221,43 @@ it("offers each installed return action only on its live stage, including return
     'aria-haspopup="dialog"',
   );
 });
+
+it("opens the exact delayed order from its title and preserves the Shop list for historical reports or older installations", () => {
+  const checkedAt = "2026-12-04T08:00:00.000Z";
+  const orderId = "12345678-1234-4123-8123-123456789abc";
+  const item: NpShopCheckReport["items"][number] = {
+    source: "fulfillments",
+    key: `fulfillment:${orderId}`,
+    label: `Order ${orderId}`,
+    status: "ongoing",
+    priority: "urgent",
+    evidence: "Awaiting fulfillment.",
+    nextAction: "Review dispatch.",
+    href: "/admin/plugins/shop#shop-fulfillments",
+    firstSeenAt: checkedAt,
+    observedAt: checkedAt,
+  };
+  const report: NpShopCheckReport = {
+    sequence: 3,
+    checkedAt,
+    coverage: {
+      inventory: "complete",
+      returns: "complete",
+      notifications: "complete",
+      fulfillments: "complete",
+    },
+    items: (["ongoing", "resolved", "unconfirmed"] as const).map((status, index) => {
+      const id = index === 0 ? orderId : orderId.slice(0, -1) + index;
+      return { ...item, key: `fulfillment:${id}`, label: `Order ${id}`, status };
+    }),
+  };
+  const html = renderToStaticMarkup(
+    <ShopCheckResults dispatchReviewSiteId="default" report={report} />,
+  );
+  expect(html).toContain(`aria-label="Review dispatch for order ${orderId}"`);
+  expect(html.match(/aria-haspopup="dialog"/g)).toHaveLength(1);
+  expect(html.match(/href="\/admin\/plugins\/shop#shop-fulfillments"/g)).toHaveLength(2);
+  expect(renderToStaticMarkup(<ShopCheckResults report={report} />)).not.toContain(
+    'aria-haspopup="dialog"',
+  );
+});

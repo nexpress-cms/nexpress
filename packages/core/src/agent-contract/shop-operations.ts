@@ -95,6 +95,40 @@ export const npShopReturnReviewActions = {
   decide: "decideOperationsReturn",
 } as const;
 
+export const npShopDispatchReviewActions = {
+  review: "reviewOperationsDispatch",
+  start: "startOperationsDispatch",
+} as const;
+
+export interface NpShopDispatchReview {
+  siteId: string;
+  key: string;
+  revision: number;
+  status: "awaiting" | "processing" | "shipped" | "cancelled";
+  canStart: boolean;
+}
+
+export function npParseShopDispatchKey(key: unknown): { orderId: string } | null {
+  if (typeof key !== "string" || !key.startsWith("fulfillment:")) return null;
+  const orderId = key.slice("fulfillment:".length);
+  return shopUuid.test(orderId) ? { orderId } : null;
+}
+
+export function npIsShopDispatchReview(value: unknown): value is NpShopDispatchReview {
+  return (
+    record(value, ["siteId", "key", "revision", "status", "canStart"]) &&
+    npIsCanonicalSiteId(value.siteId) &&
+    npParseShopDispatchKey(value.key) !== null &&
+    integer(value.revision, 1) &&
+    (value.status === "awaiting" ||
+      value.status === "processing" ||
+      value.status === "shipped" ||
+      value.status === "cancelled") &&
+    typeof value.canStart === "boolean" &&
+    (!value.canStart || value.status === "awaiting")
+  );
+}
+
 export const npShopReturnReceiptActions = {
   review: "reviewOperationsReturnReceipt",
   receive: "receiveOperationsReturn",
@@ -479,8 +513,7 @@ function checkItem(value: unknown, checkedAt: string): value is NpShopCheckItem 
     value.href.length <= 256 &&
     (value.source === "fulfillments"
       ? value.href === "/admin/plugins/shop#shop-fulfillments" &&
-        value.key.startsWith("fulfillment:") &&
-        shopUuid.test(value.key.slice("fulfillment:".length))
+        npParseShopDispatchKey(value.key) !== null
       : value.href === "/admin/plugins/shop" ||
         value.href === "/admin/plugins/shop#shop-returns" ||
         value.href === "/admin/plugins/shop#shop-order-notifications" ||
