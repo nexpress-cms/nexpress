@@ -49,8 +49,12 @@ it("keeps stale evidence visible without recommending a previous action or claim
   const historical = render({ ...report, items: [], coverage: legacyCoverage });
   expect(historical).toMatch(/Order fulfillment<\/dt><dd>Not checked<\/dd>/);
   expect(historical).not.toContain("No items need follow-up");
+  const beforeDisputes = { ...legacyCoverage, fulfillments: "complete" } as const;
+  expect(render({ ...report, items: [], coverage: beforeDisputes })).toMatch(
+    /Payment disputes<\/dt><dd>Not checked<\/dd>/,
+  );
   expect(
-    render({ ...report, items: [], coverage: { ...legacyCoverage, fulfillments: "complete" } }),
+    render({ ...report, items: [], coverage: { ...beforeDisputes, disputes: "complete" } }),
   ).toContain("No items need follow-up");
 });
 
@@ -92,6 +96,42 @@ it("shows the urgent stockout before continuing work and reports observed overfl
   expect(html).toMatch(/Inventory<\/dt>.*at least 3 more urgent items.*Returns<\/dt>/);
   expect(html.match(/Tracking is full/g)).toHaveLength(1);
   expect(html).toMatch(/Needs action.*MUG.*0 units on hand.*PLATE/s);
+});
+
+it("links a dispute to its Shop evidence even when dispatch actions are installed", () => {
+  const checkedAt = "2026-12-05T08:00:00.000Z";
+  const report: NpShopCheckReport = {
+    sequence: 1,
+    checkedAt,
+    coverage: {
+      inventory: "complete",
+      returns: "complete",
+      notifications: "complete",
+      disputes: "partial",
+    },
+    items: [
+      {
+        source: "disputes",
+        key: `payment-dispute:stripe:${"1".repeat(64)}`,
+        label: "Order 12",
+        status: "ongoing",
+        priority: "urgent",
+        evidence: "The payment dispute requires a response.",
+        nextAction: "Review the dispute.",
+        href: "/admin/plugins/shop#shop-payment-disputes",
+        firstSeenAt: checkedAt,
+        observedAt: checkedAt,
+      },
+    ],
+  };
+  const html = renderToStaticMarkup(
+    <ShopCheckResults report={report} dispatchReviewSiteId="default" />,
+  );
+  expect(html).toMatch(/Payment disputes<\/dt><dd>Partial<\/dd>/);
+  expect(html).toContain('href="/admin/plugins/shop#shop-payment-disputes"');
+  expect(html).toContain(report.items[0].evidence);
+  expect(html).toContain(report.items[0].nextAction);
+  expect(html).not.toContain('aria-haspopup="dialog"');
 });
 
 it("keeps saved delivery plans visible for handoff and limits editing to active inventory items", () => {

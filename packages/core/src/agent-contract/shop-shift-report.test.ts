@@ -127,6 +127,47 @@ describe("Shop shift report", () => {
     });
   });
 
+  it("reads saved checks alongside dispute observations and rejects exposed references or invalid links", () => {
+    const legacy = report(1, 3);
+    const current = report(2, 4);
+    current.coverage.disputes = "partial";
+    const item: NpShopCheckReport["items"][number] = {
+      source: "disputes",
+      key: `payment-dispute:stripe:${"a".repeat(64)}`,
+      label: "Order awaiting payment review",
+      priority: "urgent",
+      evidence: "The recorded dispute needs a response.",
+      nextAction: "Review the dispute before releasing the order.",
+      href: "/admin/plugins/shop#shop-payment-disputes",
+      status: "new",
+      firstSeenAt: at(4),
+      observedAt: at(4),
+    };
+    current.items.push(item);
+    const page = () =>
+      npProjectShopShiftReport({
+        state: state(current),
+        sinceSequence: 0,
+        now: at(4),
+        scheduleStartedAt: at(0),
+        history: [legacy, current].map((observation) => ({ report: observation, gapDueAt: null })),
+      });
+    const parsed = npParseShopShiftReport(page());
+    expect(parsed?.checks[0].coverage).not.toHaveProperty("disputes");
+    expect(parsed?.checks[1]).toMatchObject({ coverage: { disputes: "partial" }, items: [item] });
+    for (const invalid of [
+      { key: "payment-dispute:stripe:raw-reference" },
+      { href: "/admin/plugins/shop#shop-returns" },
+      { paymentReference: "private" },
+    ]) {
+      current.items = [{ ...item, ...invalid }];
+      expect(npIsShopShiftReport(page())).toBe(false);
+    }
+    current.items = [item];
+    delete current.coverage.disputes;
+    expect(npIsShopShiftReport(page())).toBe(false);
+  });
+
   it("distinguishes disabled, never observed, unknown schedule and a missed first check", () => {
     const args = {
       state: state(null),

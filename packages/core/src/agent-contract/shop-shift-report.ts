@@ -77,7 +77,8 @@ function missingHistory(since: number, latest: number, checks: readonly ShiftChe
 
 type ShiftObservation = { report: NpShopCheckReport; gapDueAt: string | null };
 
-const maxPageItems = 2 * maxItems;
+// Bound a whole page independently of the number of sources a check can cover.
+const maxPageItems = 768;
 const encoder = new TextEncoder();
 
 /** Take complete observations so a sequence cursor never skips part of a check. */

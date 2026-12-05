@@ -70,6 +70,21 @@ with checks disabled. The recipe reads Shop records directly and needs no model 
 | Returns             | Pending review and receipt show elapsed time against the store target. Overdue stages and received returns requiring inventory reconciliation are urgent. | Approval opens receipt tracking. A recorded receipt closes that stage. If Shop could not restore inventory, a separate item keeps the return visible.                             |
 | Order notifications | Order event, channel, recorded attempts, retry status and whether staff need to intervene.                                                                | A retry remains open until the channel records a send or an explicit suppression. Staff can review one failed event and queue its failed channels for the delivery worker.        |
 | Order fulfillment   | A paid order still awaiting or processing at the dispatch deadline is urgent. The item shows its order ID, stage, elapsed hours and store target.         | The next check follows the same order. A recorded shipment resolves it, and a cancellation ends tracking.                                                                         |
+| Payment disputes    | The order ID, recorded dispute status and what staff should review. A dispute can hold fulfillment and refunds even before the dispatch deadline.         | Each check follows the same dispute and verifies whether other disputes still hold the order.                                                                                     |
+
+For example, when a paid order has a dispute that needs a response, staff can
+use the order ID and recorded status to review the case with the payment
+provider. The report links to Shop's recent dispute evidence. If Shop later
+records `won`, the next check can close that dispute.
+A second dispute on the same order can still block shipment or a refund.
+`lost` continues to require reconciliation. Missing or inconsistent evidence
+leaves the outcome unconfirmed. Once the dispute hold lifts, a delayed dispatch
+stays open until Shop records shipment or cancellation.
+
+The check reads Shop's previously authenticated payment records. The report
+includes a reason category and the time of the last verified status change.
+Custom reason codes appear as `other`. Staff handle the provider response
+separately. Earlier saved checks show **Not checked** for disputes.
 
 The dispatch target defaults to 24 hours and accepts 1–720 whole hours. The clock starts
 when Shop confirms payment and creates the fulfillment record. Starting preparation

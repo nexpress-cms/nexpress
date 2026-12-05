@@ -252,6 +252,7 @@ describe.skipIf(skipIfNoTestDb())("Shop operations recipe", () => {
       returns: "complete",
       notifications: "complete",
       fulfillments: "complete",
+      disputes: "complete",
     });
     expect(first?.items).toHaveLength(3);
     expect(first?.items.every((item) => item.status === "new" && item.priority === "urgent")).toBe(
@@ -592,7 +593,11 @@ describe.skipIf(skipIfNoTestDb())("Shop operations recipe", () => {
     expect(legacy).toMatchObject({ siteId, latestSequence: 3, historyGap: true });
     expect(legacy.checks.map((entry) => entry.sequence)).toEqual([3]);
     const scanned = await action(recipe.run, { siteId, revision: 1, sequence: report.sequence });
-    expect(scanned.report?.coverage.fulfillments).toBe("complete");
+    expect(legacy.checks[0].coverage).not.toHaveProperty("disputes");
+    expect(scanned.report?.coverage).toMatchObject({
+      fulfillments: "complete",
+      disputes: "complete",
+    });
     const updated = await action(recipe.configure, {
       siteId,
       revision: scanned.revision,

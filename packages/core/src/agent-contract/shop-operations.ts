@@ -11,7 +11,7 @@ export const npShopOperationsRecipe = {
   configure: "configureOperationsCheck",
   run: "runOperationsCheck",
   schedule: "shop-operations-check",
-  sources: [...originalShopCheckSources, "fulfillments"],
+  sources: [...originalShopCheckSources, "fulfillments", "disputes"],
   defaultFulfillmentHours: 24,
   intervals: [15, 60, 240, 1440],
   maxItemsPerSource: 40,
@@ -481,6 +481,8 @@ export interface NpShopCheckReport {
   coverage: Record<(typeof originalShopCheckSources)[number], NpShopCheckCoverage> & {
     /** Absent on reports saved before fulfillment checks. */
     fulfillments?: NpShopCheckCoverage;
+    /** Absent on reports saved before payment dispute checks. */
+    disputes?: NpShopCheckCoverage;
   };
   items: NpShopCheckItem[];
   /** Observed urgent items beyond tracking capacity. Bounded reads can miss more. */
@@ -542,6 +544,23 @@ export function npIsShopCheckSettings(value: unknown): value is NpShopCheckSetti
   );
 }
 
+function checkTarget(source: unknown, key: string, href: unknown): boolean {
+  if (typeof href !== "string" || href.length > 256) return false;
+  if (source === "disputes")
+    return (
+      href === "/admin/plugins/shop#shop-payment-disputes" &&
+      /^payment-dispute:[a-z][a-z0-9-]{0,31}:[0-9a-f]{64}$/u.test(key)
+    );
+  if (source === "fulfillments")
+    return href === "/admin/plugins/shop#shop-fulfillments" && npParseShopDispatchKey(key) !== null;
+  return (
+    href === "/admin/plugins/shop" ||
+    href === "/admin/plugins/shop#shop-returns" ||
+    href === "/admin/plugins/shop#shop-order-notifications" ||
+    /^\/admin\/collections\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+$/u.test(href)
+  );
+}
+
 function checkItem(value: unknown, checkedAt: string): value is NpShopCheckItem {
   return (
     record(
@@ -572,15 +591,7 @@ function checkItem(value: unknown, checkedAt: string): value is NpShopCheckItem 
     ["new", "ongoing", "resolved", "retired", "unconfirmed"].some(
       (status) => status === value.status,
     ) &&
-    typeof value.href === "string" &&
-    value.href.length <= 256 &&
-    (value.source === "fulfillments"
-      ? value.href === "/admin/plugins/shop#shop-fulfillments" &&
-        npParseShopDispatchKey(value.key) !== null
-      : value.href === "/admin/plugins/shop" ||
-        value.href === "/admin/plugins/shop#shop-returns" ||
-        value.href === "/admin/plugins/shop#shop-order-notifications" ||
-        /^\/admin\/collections\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+$/u.test(value.href)) &&
+    checkTarget(value.source, value.key, value.href) &&
     timestamp(value.firstSeenAt) &&
     timestamp(value.observedAt) &&
     value.firstSeenAt <= value.observedAt &&
@@ -603,7 +614,7 @@ export function npIsShopCheckReport(report: unknown): report is NpShopCheckRepor
     !record(report, ["sequence", "checkedAt", "coverage", "items"], ["untrackedUrgent"]) ||
     !integer(report.sequence, 1) ||
     !timestamp(report.checkedAt) ||
-    !record(report.coverage, [...originalShopCheckSources], ["fulfillments"]) ||
+    !record(report.coverage, [...originalShopCheckSources], ["fulfillments", "disputes"]) ||
     !Object.values(report.coverage).every(
       (level) => level === "complete" || level === "partial" || level === "unavailable",
     ) ||

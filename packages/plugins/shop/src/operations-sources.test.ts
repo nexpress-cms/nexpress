@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { paymentDisputeFact, projectDisputeDispatchGuidance } from "./operations-disputes.js";
 
 import {
   fulfillmentFact,
@@ -12,6 +13,44 @@ const id = "11111111-1111-4111-8111-111111111111";
 const orderId = "22222222-2222-4222-8222-222222222222";
 
 describe("Shop operations observations", () => {
+  it("keeps a loss blocking and withholds adapter-defined reason slugs", () => {
+    const fact = paymentDisputeFact(
+      "test-key",
+      {
+        status: "lost",
+        orderId,
+        updatedAt: "2026-12-01T05:40:00.000Z",
+        reasonCode: "private_account_label",
+      },
+      "blocked",
+    );
+    expect(fact).toMatchObject({
+      outcome: "open",
+      priority: "urgent",
+      evidence: expect.stringContaining("Reason: other."),
+    });
+    expect(JSON.stringify(fact)).not.toContain("private_account_label");
+  });
+
+  it("withholds active dispatch instructions when dispute evidence is unavailable", () => {
+    const now = new Date("2026-12-02T05:40:00.000Z");
+    const base = { orderId, createdAt: "2026-12-01T05:40:00.000Z", updatedAt: now.toISOString() };
+    const active = fulfillmentFact({ ...base, status: "awaiting", shippedAt: null }, 24, now);
+    const shipped = fulfillmentFact(
+      { ...base, status: "shipped", shippedAt: now.toISOString() },
+      24,
+      now,
+    );
+    const result = projectDisputeDispatchGuidance(
+      { coverage: "complete", facts: [active, shipped] },
+      new Map(),
+      "unavailable",
+    );
+    expect(result.facts[0].nextAction).toContain("Verify the order's dispute status");
+    expect(result.facts[1]).toEqual(shipped);
+    expect(result.facts[0].nextAction).not.toBe(active.nextAction);
+  });
+
   it("measures the dispatch target from payment even when processing starts later", () => {
     const fulfillment = {
       orderId,

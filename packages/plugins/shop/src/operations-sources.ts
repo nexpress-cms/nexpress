@@ -25,6 +25,7 @@ import {
 import { alias, type PgTable } from "drizzle-orm/pg-core";
 
 import type { NpShopStoredFulfillment } from "./fulfillment-contract.js";
+import { readShopCheckDisputes } from "./operations-disputes.js";
 import type { ShopCheckFact, ShopCheckSources } from "./operations-report.js";
 import { NP_SHOP_PLUGIN_ID } from "./order-draft-service.js";
 import {
@@ -361,8 +362,8 @@ export function fulfillmentFact(
     evidence: `${stage}. Paid at ${fulfillment.createdAt} (${hours}h ago). Store dispatch target is ${targetHours}h.`,
     nextAction:
       fulfillment.status === "awaiting"
-        ? "Review the order and start preparation if it is ready."
-        : "Confirm packing progress and whether the order has shipped.",
+        ? "Review payment holds and order readiness before starting preparation."
+        : "Review payment holds and confirm packing or shipment status.",
   };
 }
 
@@ -666,5 +667,6 @@ export async function readShopCheckSources(
     readSource(() => readNotifications(siteId, now, carryKeys(previous, "notifications"))),
     readSource(() => readFulfillments(siteId, now, settings, carryKeys(previous, "fulfillments"))),
   ]);
-  return { inventory, returns, notifications, fulfillments };
+  const payment = await readShopCheckDisputes(siteId, now, previous, fulfillments);
+  return { inventory, returns, notifications, ...payment };
 }
