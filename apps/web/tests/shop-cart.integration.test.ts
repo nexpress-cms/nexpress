@@ -10,10 +10,12 @@ import {
 } from "@nexpress/core";
 import {
   npIsShopCheckState,
+  npIsShopDisputeReview,
   npIsShopReturnReview,
   npIsShopReturnInventoryResult,
   npShopDispatchReviewActions as dispatchActions,
   npShopDispatchShipmentActions as shipmentActions,
+  npShopDisputeReviewActions as disputeActions,
   npShopOperationsRecipe as recipe,
   npShopReturnInventoryActions as inventoryActions,
   npShopReturnReviewActions as reviewActions,
@@ -42,6 +44,7 @@ import {
   npRequireShopPaymentEvent,
   npIsShopPaymentDisputeEvent,
   npRequireStoredShopPaymentDispute,
+  npShopPaymentDisputeLimits,
   npShopPaymentDisputeStorageKey,
   readShopShiftReport,
   type NpShopPaymentDisputeStatus,
@@ -4160,6 +4163,22 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
     const check = await enableShopCheck("default", staff.userId);
     const read = (siteId: string, since: number) =>
       withCurrentSite(siteId, () => readShopShiftReport(since));
+    const staffCaller = { kind: "staff", userId: staff.userId } as const;
+    const dispatchReview = (
+      key: string,
+      currentSite = "default",
+      requestedSite = currentSite,
+      caller: Parameters<typeof dispatchPluginAction>[3] = staffCaller,
+    ) =>
+      withCurrentSite(currentSite, () =>
+        dispatchPluginAction("shop", disputeActions.review, { siteId: requestedSite, key }, caller),
+      );
+    async function review(key: string) {
+      const result = await dispatchReview(key);
+      if (!result.ok || !npIsShopDisputeReview(result.data))
+        throw new Error("Expected a dispute review");
+      return result.data;
+    }
     const orderId = randomUUID();
     const customerEmail = "private-dispute-customer@example.invalid";
     const paymentReference = "private-captured-payment";
@@ -4186,11 +4205,15 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
     const [firstKey, secondKey, thirdKey] = references.map((reference) =>
       npShopPaymentDisputeStorageKey(providerId, reference),
     );
-    async function record(disputeReference: string, status: NpShopPaymentDisputeStatus) {
+    async function record(
+      disputeReference: string,
+      status: NpShopPaymentDisputeStatus,
+      eventId = `private-event-${status}`,
+    ) {
       const now = new Date().toISOString();
       const event = {
         contract: "np.shop-payment-dispute-event.v1",
-        eventId: `private-event-${status}`,
+        eventId,
         orderId,
         disputeReference,
         paymentReference,
@@ -4206,6 +4229,7 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
           rawBody: new TextEncoder().encode(JSON.stringify(event)),
         }),
       ).toMatchObject({ status: 200, body: { dispute: { status } } });
+      return now;
     }
     await record(references[0], "needs-response");
     await record(references[1], "under-review");
@@ -4230,13 +4254,32 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
     const other = await read("other-shop", 0);
     expect(other.checks[0].coverage.disputes).toBe("complete");
     expect(other.checks[0].items).toEqual([]);
+    expect((await dispatchReview(firstKey, "other-shop")).ok).toBe(false);
+    expect((await dispatchReview(firstKey, "default", "other-shop")).ok).toBe(false);
+    expect(
+      (await dispatchReview(firstKey, "default", "default", { kind: "plugin", pluginId: "other" }))
+        .ok,
+    ).toBe(false);
 
     vi.useFakeTimers({ toFake: ["Date"] });
     onTestFinished(() => {
       vi.useRealTimers();
     });
     vi.setSystemTime(Date.now() + 25 * 3_600_000);
-    await record(references[0], "won");
+    const wonAt = await record(references[0], "won");
+    vi.setSystemTime(Date.now() + 1_000);
+    // Fill the dashboard's recent page with later authenticated events for a different dispute.
+    for (let i = 0; i < npShopPaymentDisputeLimits.adminListSize; i++) {
+      await record(references[1], "under-review", `private-event-followup-${i}`);
+    }
+    const recent = await withCurrentSite("default", () =>
+      dispatchPluginAction("shop", "recentPaymentDisputes", undefined, staffCaller),
+    );
+    expect(recent).toMatchObject({
+      ok: true,
+      data: { rows: { length: npShopPaymentDisputeLimits.adminListSize } },
+    });
+    expect(JSON.stringify(recent)).not.toContain(references[0]);
     const firstResolved = (await check(1)).report;
     const dispatchKey = `fulfillment:${orderId}`;
     expect(firstResolved?.items.find((item) => item.key === firstKey)).toMatchObject({
@@ -4250,6 +4293,19 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
       priority: "urgent",
       nextAction: expect.stringMatching(/payment dispute/i),
     });
+    const closedReview = await review(firstKey);
+    expect(closedReview).toEqual({
+      siteId: "default",
+      key: firstKey,
+      orderId,
+      dispute: { status: "won", reason: "fraudulent", updatedAt: wonAt },
+      orderHold: "blocked",
+      otherBlockers: expect.arrayContaining([
+        { status: "under-review", reason: "other" },
+        { status: "warning-under-review", reason: "other" },
+      ]),
+    });
+    expect(closedReview.otherBlockers).toHaveLength(2);
 
     const subject = (key: string) =>
       and(
@@ -4266,6 +4322,11 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
       .update(npPluginStorage)
       .set({ value: { ...verified, paymentReference: "a-different-capture" } })
       .where(subject(secondKey));
+    expect(await review(secondKey)).toMatchObject({
+      dispute: null,
+      orderHold: "unknown",
+      otherBlockers: [],
+    });
     const uncertain = (await check(2)).report;
     expect(uncertain?.coverage.disputes).toBe("partial");
     expect(uncertain?.items.find((item) => item.key === secondKey)).toMatchObject({
@@ -4273,8 +4334,15 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
       observedAt: firstResolved?.checkedAt,
     });
     await db.update(npPluginStorage).set({ value: current.value }).where(subject(secondKey));
-    await record(references[1], "prevented");
+    const preventedAt = await record(references[1], "prevented");
     const [missing] = await db.delete(npPluginStorage).where(subject(thirdKey)).returning();
+    await db.insert(npPluginStorage).values({ ...missing, siteId: "other-shop" });
+    // The live review sees the new decision and the missing peer before another scheduled check.
+    expect(await review(secondKey)).toMatchObject({
+      dispute: { status: "prevented", reason: "other", updatedAt: preventedAt },
+      orderHold: "unknown",
+      otherBlockers: [],
+    });
     const missingPeer = (await check(3)).report;
     expect(missingPeer?.coverage.disputes).toBe("partial");
     expect(missingPeer?.items.find((item) => item.key === secondKey)).toMatchObject({
@@ -4282,6 +4350,15 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
       evidence: expect.stringMatching(/other dispute evidence.*confirmation/i),
     });
     expect(missingPeer?.items.find((item) => item.key === thirdKey)?.status).toBe("unconfirmed");
+    expect(await review(thirdKey)).toEqual({
+      siteId: "default",
+      key: thirdKey,
+      orderId,
+      dispute: null,
+      orderHold: "unknown",
+      otherBlockers: [],
+    });
+    expect((await dispatchReview(thirdKey, "other-shop")).ok).toBe(false);
     expect(missingPeer?.items.find((item) => item.key === dispatchKey)?.nextAction).toMatch(
       /verify.*dispute.*before dispatch/i,
     );
@@ -4319,6 +4396,26 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
       clear?.items,
     ]);
     expect(await commercialRows()).toEqual(beforeFinalCheck);
+    const shopRows = () =>
+      db
+        .select()
+        .from(npPluginStorage)
+        .where(and(eq(npPluginStorage.pluginId, "shop"), eq(npPluginStorage.siteId, "default")))
+        .orderBy(npPluginStorage.key);
+    const beforeReview = await shopRows();
+    expect(await review(thirdKey)).toMatchObject({
+      dispute: { status: "warning-closed", reason: "other" },
+      orderHold: "cleared",
+      otherBlockers: [],
+    });
+    expect((await dispatchReview(firstKey)).ok).toBe(false);
+    vi.setSystemTime(new Date(verified.purgeAt));
+    expect(await review(thirdKey)).toMatchObject({
+      dispute: null,
+      orderHold: "unknown",
+      otherBlockers: [],
+    });
+    expect(await shopRows()).toEqual(beforeReview);
     for (const raw of [
       ...references,
       paymentReference,

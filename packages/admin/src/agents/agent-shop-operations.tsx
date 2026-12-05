@@ -22,6 +22,7 @@ import { Label } from "../ui/label.js";
 import { AgentStudioApiError } from "./agent-studio-api.js";
 import { AgentStudioFrame } from "./agent-studio-frame.js";
 import { ShopDispatchReview } from "./shop-dispatch-review.js";
+import { ShopDisputeReview } from "./shop-dispute-review.js";
 import { ShopNotificationRetry } from "./shop-notification-retry.js";
 import { ShopReturnInventory } from "./shop-return-inventory.js";
 import { ShopReturnReceipt } from "./shop-return-receipt.js";
@@ -247,11 +248,30 @@ function ShopCheckItemTitle({
   item,
   dispatchReviewSiteId,
   dispatchShipment,
+  disputeReviewSiteId,
+  disputes,
 }: {
   item: NpShopCheckReport["items"][number];
   dispatchReviewSiteId?: string;
   dispatchShipment?: DispatchShipmentAccess;
+  disputeReviewSiteId?: string;
+  disputes: NpShopCheckReport["items"];
 }) {
+  if (disputeReviewSiteId && item.source === "disputes") {
+    const sameOrder = disputes.filter((dispute) => dispute.label === item.label);
+    const title =
+      sameOrder.length > 1
+        ? `Dispute ${sameOrder.indexOf(item) + 1} of ${sameOrder.length}`
+        : "Payment dispute";
+    return (
+      <ShopDisputeReview
+        siteId={disputeReviewSiteId}
+        itemKey={item.key}
+        orderLabel={item.label}
+        title={title}
+      />
+    );
+  }
   const siteId = dispatchShipment?.siteId ?? dispatchReviewSiteId;
   if (
     siteId &&
@@ -283,6 +303,7 @@ function ShopCheckItemTitle({
 export function ShopCheckResults({
   report,
   onSaveReplenishmentPlan,
+  disputeReviewSiteId,
   dispatchReviewSiteId,
   dispatchShipment,
   notificationRetrySiteId,
@@ -292,6 +313,7 @@ export function ShopCheckResults({
 }: {
   report: NpShopCheckReport;
   onSaveReplenishmentPlan?: (key: string, plan: NpShopReplenishmentPlan) => Promise<boolean>;
+  disputeReviewSiteId?: string;
   dispatchReviewSiteId?: string;
   dispatchShipment?: DispatchShipmentAccess;
   notificationRetrySiteId?: string;
@@ -301,6 +323,7 @@ export function ShopCheckResults({
 }) {
   const [queuedKeys, setQueuedKeys] = React.useState<string[]>([]);
   const complete = recipe.sources.every((source) => report.coverage[source] === "complete");
+  const disputes = report.items.filter((item) => item.source === "disputes");
   const sections = [
     {
       title: "Needs action",
@@ -382,6 +405,8 @@ export function ShopCheckResults({
                     </div>
                     <ShopCheckItemTitle
                       item={item}
+                      disputeReviewSiteId={disputeReviewSiteId}
+                      disputes={disputes}
                       dispatchReviewSiteId={dispatchReviewSiteId}
                       dispatchShipment={dispatchShipment}
                     />
@@ -457,6 +482,7 @@ export function ShopCheckResults({
 
 export function AgentShopOperationsView({
   siteId,
+  disputeReviewAvailable = false,
   dispatchReviewAvailable = false,
   dispatchShipment,
   replenishmentPlanAvailable = false,
@@ -466,6 +492,7 @@ export function AgentShopOperationsView({
   returnInventoryAvailable = false,
 }: {
   siteId: string;
+  disputeReviewAvailable?: boolean;
   dispatchReviewAvailable?: boolean;
   dispatchShipment?: { manual: boolean };
   replenishmentPlanAvailable?: boolean;
@@ -594,6 +621,7 @@ export function AgentShopOperationsView({
                   : undefined
               }
               notificationRetrySiteId={notificationRetryAvailable ? siteId : undefined}
+              disputeReviewSiteId={disputeReviewAvailable ? siteId : undefined}
               dispatchReviewSiteId={dispatchReviewAvailable ? siteId : undefined}
               dispatchShipment={dispatchShipment && { siteId, ...dispatchShipment }}
               returnReviewSiteId={returnReviewAvailable ? siteId : undefined}

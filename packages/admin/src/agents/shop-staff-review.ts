@@ -28,7 +28,7 @@ export function useShopStaffReview<T extends { siteId: string; key: string }>({
   isReview,
   disabled,
   reviewError,
-  submitError,
+  submitError = reviewError,
 }: {
   siteId: string;
   itemKey: string;
@@ -36,7 +36,7 @@ export function useShopStaffReview<T extends { siteId: string; key: string }>({
   isReview: (data: unknown) => data is T;
   disabled: boolean;
   reviewError: string;
-  submitError: string;
+  submitError?: string;
 }) {
   const [open, setOpen] = React.useState(false);
   const [review, setReview] = React.useState<T | null>(null);

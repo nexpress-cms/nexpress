@@ -3,9 +3,11 @@ import { expect, it, vi } from "vitest";
 import type {
   NpShopCheckReport,
   NpShopDispatchShipmentReview,
+  NpShopDisputeReview,
 } from "@nexpress/core/agent-contract";
 import { ShopCheckResults } from "./agent-shop-operations.js";
 import { ShopDispatchShipment } from "./shop-dispatch-shipment.js";
+import { ShopDisputeEvidence } from "./shop-dispute-review.js";
 
 vi.mock("next/link", () => ({ default: "a" }));
 
@@ -98,8 +100,9 @@ it("shows the urgent stockout before continuing work and reports observed overfl
   expect(html).toMatch(/Needs action.*MUG.*0 units on hand.*PLATE/s);
 });
 
-it("links a dispute to its Shop evidence even when dispatch actions are installed", () => {
+it("offers a distinct review for every reported dispute and falls back to Shop without the action", () => {
   const checkedAt = "2026-12-05T08:00:00.000Z";
+  const order = "Order 12345678-1234-4123-8123-123456789abc";
   const report: NpShopCheckReport = {
     sequence: 1,
     checkedAt,
@@ -109,20 +112,20 @@ it("links a dispute to its Shop evidence even when dispatch actions are installe
       notifications: "complete",
       disputes: "partial",
     },
-    items: [
-      {
+    items: (["new", "ongoing", "unconfirmed", "resolved", "retired"] as const).map(
+      (status, index) => ({
         source: "disputes",
-        key: `payment-dispute:stripe:${"1".repeat(64)}`,
-        label: "Order 12",
-        status: "ongoing",
+        key: `payment-dispute:stripe:${String(index).repeat(64)}`,
+        label: order,
+        status,
         priority: "urgent",
         evidence: "The payment dispute requires a response.",
         nextAction: "Review the dispute.",
         href: "/admin/plugins/shop#shop-payment-disputes",
         firstSeenAt: checkedAt,
         observedAt: checkedAt,
-      },
-    ],
+      }),
+    ),
   };
   const html = renderToStaticMarkup(
     <ShopCheckResults report={report} dispatchReviewSiteId="default" />,
@@ -132,6 +135,45 @@ it("links a dispute to its Shop evidence even when dispatch actions are installe
   expect(html).toContain(report.items[0].evidence);
   expect(html).toContain(report.items[0].nextAction);
   expect(html).not.toContain('aria-haspopup="dialog"');
+
+  const enabled = renderToStaticMarkup(
+    <ShopCheckResults report={report} disputeReviewSiteId="default" />,
+  );
+  expect(enabled.match(/aria-haspopup="dialog"/g)).toHaveLength(5);
+  for (const [i, { key }] of report.items.entries()) {
+    expect(enabled).toContain(`Dispute ${i + 1} of 5 · ${order}`);
+    expect(enabled).not.toContain(key);
+  }
+});
+
+it("shows current dispute evidence separately from any order hold that remains", () => {
+  const review: NpShopDisputeReview = {
+    siteId: "default",
+    key: `payment-dispute:stripe:${"1".repeat(64)}`,
+    orderId: "12345678-1234-4123-8123-123456789abc",
+    dispute: {
+      status: "won",
+      reason: "product_not_received",
+      updatedAt: "2026-12-05T08:00:00.000Z",
+    },
+    orderHold: "blocked",
+    otherBlockers: [{ status: "needs-response", reason: "duplicate" }],
+  };
+  const render = (value: NpShopDisputeReview) =>
+    renderToStaticMarkup(<ShopDisputeEvidence review={value} />);
+  const blocked = render(review);
+  expect(blocked).toContain("Won");
+  expect(blocked).toContain("Product not received");
+  expect(blocked).toContain('dateTime="2026-12-05T08:00:00.000Z"');
+  expect(blocked).toContain("blocks fulfillment and refunds");
+  expect(blocked).toContain("Needs response (Duplicate)");
+  const cleared = render({ ...review, orderHold: "cleared", otherBlockers: [] });
+  expect(cleared).toContain("dispute hold is clear");
+  expect(cleared).not.toContain("Other disputes holding this order");
+  const unknown = render({ ...review, dispute: null, orderHold: "unknown", otherBlockers: [] });
+  expect(unknown).toContain("Needs confirmation");
+  expect(unknown).not.toContain("Last verified update");
+  expect(unknown).not.toContain("Won");
 });
 
 it("keeps saved delivery plans visible for handoff and limits editing to active inventory items", () => {

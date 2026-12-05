@@ -1,4 +1,9 @@
 import { createHash } from "node:crypto";
+import {
+  npShopDisputeReviewMaximumPerOrder,
+  npShopDisputeReviewStatuses,
+  npShopDisputeStatusBlocksOrder,
+} from "@nexpress/core/agent-contract";
 
 import { npShopCurrencies, type NpShopCurrency } from "./types.js";
 
@@ -8,16 +13,7 @@ export const NP_SHOP_PAYMENT_DISPUTE_RECEIPT_CONTRACT =
 export const NP_SHOP_PAYMENT_DISPUTE_STORAGE_CONTRACT =
   "np.shop-payment-dispute-storage.v1" as const;
 
-export const npShopPaymentDisputeStatuses = [
-  "warning-needs-response",
-  "warning-under-review",
-  "warning-closed",
-  "needs-response",
-  "under-review",
-  "won",
-  "lost",
-  "prevented",
-] as const;
+export const npShopPaymentDisputeStatuses = npShopDisputeReviewStatuses;
 export type NpShopPaymentDisputeStatus = (typeof npShopPaymentDisputeStatuses)[number];
 
 export const npShopPaymentDisputeReceiptOutcomes = [
@@ -33,7 +29,7 @@ export const npShopPaymentDisputeLimits = Object.freeze({
   eventIdLength: 200,
   referenceLength: 200,
   reasonCodeLength: 80,
-  maximumPerOrder: 20,
+  maximumPerOrder: npShopDisputeReviewMaximumPerOrder,
   adminListSize: 50,
   diagnosticSampleSize: 500,
 });
@@ -185,7 +181,7 @@ export function npShopPaymentDisputeRequiresReview(
   value: NpShopPaymentDisputeStatus | NpShopStoredPaymentDispute,
 ): boolean {
   const status = typeof value === "string" ? value : value.status;
-  return status !== "won" && status !== "warning-closed" && status !== "prevented";
+  return npShopDisputeStatusBlocksOrder(status);
 }
 
 export function npAnalyzeShopPaymentDisputeEvent(value: unknown): string[] {

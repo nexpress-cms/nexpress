@@ -5,6 +5,7 @@ import { dispatchPluginAction, getPluginAdminExtension } from "@nexpress/core";
 import {
   npIsShopCheckState,
   npShopDispatchShipmentActions,
+  npShopDisputeReviewActions,
   npShopOperationsRecipe as recipe,
 } from "@nexpress/core/agent-contract";
 import { createSite, deleteSite, withCurrentSite } from "@nexpress/core/sites";
@@ -19,6 +20,7 @@ try {
         (r) => r.id === recipe.id,
       );
       assert.ok(registered?.followUpActionIds?.includes(npShopDispatchShipmentActions.ship));
+      assert.ok(registered?.followUpActionIds?.includes(npShopDisputeReviewActions.review));
       const staff = { kind: "staff", userId: randomUUID() };
       async function call(id, input) {
         const result = await dispatchPluginAction("shop", id, input, staff);

@@ -6,6 +6,7 @@ import {
 import {
   npShopDispatchReviewActions,
   npShopDispatchShipmentActions,
+  npShopDisputeReviewActions,
   npShopOperationsRecipe,
   npShopReplenishmentPlanAction,
   npShopNotificationRetryActions,
@@ -37,6 +38,7 @@ export async function getShopOperationsRecipeAvailability() {
   const hasFollowUps = (ids: string[]) =>
     ids.every((id) => actions.has(id) && declared.followUpActionIds?.includes(id));
   return {
+    disputeReviewAvailable: hasFollowUps([npShopDisputeReviewActions.review]),
     dispatchReviewAvailable: hasFollowUps(Object.values(npShopDispatchReviewActions)),
     dispatchShipment: hasFollowUps([npShopDispatchShipmentActions.review])
       ? { manual: hasFollowUps([npShopDispatchShipmentActions.ship]) }
