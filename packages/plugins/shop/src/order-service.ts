@@ -1028,7 +1028,7 @@ function exchangeMatchesOrder(
   );
 }
 
-function exchangeTrackingMatchesBooking(
+export function exchangeTrackingMatchesBooking(
   tracking: NpShopStoredTracking,
   booking: NpShopStoredExchangeCarrierBooking,
   exchange: NpShopStoredExchange,

@@ -60,8 +60,17 @@ it("keeps stale evidence visible without recommending a previous action or claim
   const previousCheck = render({ ...report, items: [], coverage: beforeDeliveries });
   expect(previousCheck).toMatch(/Outbound delivery exceptions<\/dt><dd>Not checked<\/dd>/);
   expect(previousCheck).not.toContain("No items need follow-up");
+  const outboundOnly = { ...beforeDeliveries, deliveries: "complete" } as const;
+  const older = render({ ...report, items: [], coverage: outboundOnly });
+  expect(older).toMatch(/Return shipment exceptions<\/dt><dd>Not checked<\/dd>/);
+  expect(older).toMatch(/Replacement shipment exceptions<\/dt><dd>Not checked<\/dd>/);
+  expect(older).not.toContain("No items need follow-up");
   expect(
-    render({ ...report, items: [], coverage: { ...beforeDeliveries, deliveries: "complete" } }),
+    render({
+      ...report,
+      items: [],
+      coverage: { ...outboundOnly, returnDeliveries: "complete", exchangeDeliveries: "complete" },
+    }),
   ).toContain("No items need follow-up");
 });
 
@@ -219,6 +228,25 @@ it("opens the exact outbound shipment and keeps the saved observation beside cur
   expect(installed).toContain(`Shipment ${shipmentId}`);
   expect(installed).not.toContain(`href="${item.href}"`);
 
+  const caseId = "12345678-1234-4123-8123-123456789abf";
+  for (const [source, prefix, title] of [
+    ["returnDeliveries", "return-tracking", "return shipment"],
+    ["exchangeDeliveries", "exchange-tracking", "replacement shipment"],
+  ] as const) {
+    const subject = { ...item, source, key: `${prefix}:${orderId}:${caseId}:${shipmentId}` };
+    const markup = renderToStaticMarkup(
+      <ShopCheckResults
+        report={{
+          ...report,
+          coverage: { ...report.coverage, [source]: "complete" },
+          items: [subject],
+        }}
+        deliveryReviewSiteId="default"
+      />,
+    );
+    expect(markup).toContain("Review " + title);
+    expect(markup).toContain(`Shipment ${shipmentId}`);
+  }
   const saved = { item, savedStatus: "Still open", error: "" };
   const resumed = renderToStaticMarkup(
     <ShopDeliveryEvidence {...saved} current={{ status: "in-transit", occurredAt }} />,

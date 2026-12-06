@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { deliveryFact } from "./operations-deliveries.js";
+import { deliveryFact, matchesDeliveryObservation } from "./operations-delivery-check.js";
 import { paymentDisputeFact, projectDisputeDispatchGuidance } from "./operations-disputes.js";
 
 import {
@@ -16,10 +16,27 @@ const orderId = "22222222-2222-4222-8222-222222222222";
 describe("Shop operations observations", () => {
   it("requires fresh recovery evidence and distinguishes resumed transit from delivery", () => {
     const observedAt = "2026-12-01T05:40:00.000Z";
-    const state = { orderId, shipmentId: id, occurredAt: observedAt, updatedAt: observedAt };
+    const state = {
+      source: "deliveries" as const,
+      orderId,
+      shipmentId: id,
+      occurredAt: observedAt,
+      updatedAt: observedAt,
+    };
     for (const status of ["in-transit", "out-for-delivery", "delivered"] as const) {
-      expect(() => deliveryFact({ ...state, status }, "2026-12-01T05:40:00.001Z")).toThrow();
-      expect(deliveryFact({ ...state, status }, observedAt)).toMatchObject({
+      const observation = { ...state, status };
+      const fact = deliveryFact(observation);
+      const previous = {
+        ...fact,
+        source: state.source,
+        status: "ongoing" as const,
+        firstSeenAt: observedAt,
+        observedAt: "2026-12-01T05:40:00.001Z",
+        evidence: "Last recorded exception",
+      };
+      expect(matchesDeliveryObservation(observation, fact, previous)).toBe(false);
+      expect(matchesDeliveryObservation(observation, fact, { ...previous, observedAt })).toBe(true);
+      expect(fact).toMatchObject({
         key: `tracking:${orderId}:${id}`,
         outcome: "resolved",
         evidence: expect.stringContaining(

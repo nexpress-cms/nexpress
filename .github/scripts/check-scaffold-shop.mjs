@@ -52,11 +52,12 @@ try {
         sequence: 0,
       });
       assert.equal(checked.report?.sequence, 1);
-      assert.ok(recipe.sources.includes("deliveries"));
+      for (const source of ["deliveries", "returnDeliveries", "exchangeDeliveries"])
+        assert.ok(recipe.sources.includes(source));
       for (const source of recipe.sources)
         assert.equal(checked.report.coverage[source], "complete", source);
       console.log(
-        "Installed Shop recipe completed a store check including outbound delivery exceptions.",
+        "Installed Shop recipe completed a store check including outbound, return and replacement shipment exceptions.",
       );
     });
   } finally {

@@ -1,5 +1,5 @@
 import {
-  npParseShopDeliveryKey,
+  npParseShopDeliverySubject,
   npShopOperationsRecipe,
   type NpShopCheckReport,
   type NpShopCheckSettings,
@@ -26,7 +26,13 @@ import {
 import { alias, type PgTable } from "drizzle-orm/pg-core";
 
 import type { NpShopStoredFulfillment } from "./fulfillment-contract.js";
-import { deliveryFact, readVerifiedOutboundTracking } from "./operations-deliveries.js";
+import {
+  deliveryFact,
+  deliveryStorageKey,
+  matchesDeliveryObservation,
+  verifiedDeliveryObservations,
+  type ShopDeliverySource,
+} from "./operations-delivery-check.js";
 import { readShopCheckDisputes } from "./operations-disputes.js";
 import type { ShopCheckFact, ShopCheckSources } from "./operations-report.js";
 import { NP_SHOP_PLUGIN_ID } from "./order-draft-service.js";
@@ -51,7 +57,6 @@ import {
   npShopSkuPattern,
   type NpShopRuntime,
 } from "./runtime.js";
-import { npShopTrackingStorageKey } from "./tracking-contract.js";
 
 // Hydrate one extra candidate to distinguish a confirmed urgent omission from an incomplete scan.
 const discoveryLimit = npShopOperationsRecipe.maxTrackedItemsPerSource + 1;
@@ -282,14 +287,18 @@ const storageFields = {
   expiresAt: npPluginStorage.expiresAt,
 };
 
-type StoredSource = "returns" | "notifications" | "fulfillments" | "deliveries";
+type StoredSource = "returns" | "notifications" | "fulfillments" | ShopDeliverySource;
 
 function exactStorageKeys(source: StoredSource, carried: Set<string>) {
   const keys = new Set<string>();
   for (const key of carried) {
-    if (source === "deliveries") {
-      const identity = npParseShopDeliveryKey(key);
-      if (identity) keys.add(npShopTrackingStorageKey(identity.orderId));
+    if (
+      source === "deliveries" ||
+      source === "returnDeliveries" ||
+      source === "exchangeDeliveries"
+    ) {
+      const identity = npParseShopDeliverySubject(key);
+      if (identity?.source === source) keys.add(deliveryStorageKey(identity));
       continue;
     }
     const [prefix, orderId, third] = key.split(":");
@@ -333,19 +342,25 @@ async function readDeliveries(
   siteId: string,
   now: Date,
   previous: NpShopCheckReport | null,
+  source: ShopDeliverySource,
 ): Promise<Source> {
-  const carried = carryKeys(previous, "deliveries");
+  const carried = carryKeys(previous, source);
   const observations = new Map(
     previous?.items
-      .filter((item) => item.source === "deliveries" && carried.has(item.key))
-      .map((item) => [item.key, item.observedAt]),
+      .filter((item) => item.source === source && carried.has(item.key))
+      .map((item) => [item.key, item]),
   );
+  const prefix = {
+    deliveries: "tracking:",
+    returnDeliveries: "return-tracking:",
+    exchangeDeliveries: "exchange-tracking:",
+  }[source];
   const scan = storedScan(
     siteId,
     now,
     carried,
-    "deliveries",
-    sql`${like(npPluginStorage.key, "tracking:%")} and ${npPluginStorage.value}->>'status' = 'exception'`,
+    source,
+    sql`${like(npPluginStorage.key, prefix + "%")} and ${npPluginStorage.value}->>'status' = 'exception'`,
     [asc(sql`${npPluginStorage.value}->>'occurredAt'`)],
   );
   return getDb().transaction(
@@ -357,13 +372,14 @@ async function readDeliveries(
         .orderBy(...scan.orderBy)
         .limit(scan.bound + 1);
       const candidates = rows.slice(0, scan.bound);
-      const verified = await readVerifiedOutboundTracking(tx, siteId, candidates, now);
+      const verified = await verifiedDeliveryObservations(tx, siteId, source, candidates, now);
       return collectFacts(candidates, carried, rows.length > scan.bound, (row) => {
         const state = verified.get(row.key);
-        if (!state) throw new Error("Outbound tracking evidence is unavailable.");
-        return [
-          deliveryFact(state, observations.get(`tracking:${state.orderId}:${state.shipmentId}`)),
-        ];
+        if (!state) throw new Error("Delivery evidence is unavailable.");
+        const fact = deliveryFact(state);
+        if (!matchesDeliveryObservation(state, fact, observations.get(fact.key)))
+          throw new Error("Delivery evidence predates the saved observation.");
+        return [fact];
       });
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },
@@ -710,13 +726,31 @@ export async function readShopCheckSources(
   now: Date,
 ): Promise<ShopCheckSources> {
   const siteId = await requireSiteId();
-  const [inventory, returns, notifications, fulfillments, deliveries] = await Promise.all([
+  const [
+    inventory,
+    returns,
+    notifications,
+    fulfillments,
+    deliveries,
+    returnDeliveries,
+    exchangeDeliveries,
+  ] = await Promise.all([
     readSource(() => readInventory(siteId, runtime.collections.products, ctx, previous, now)),
     readSource(() => readReturns(siteId, now, settings, carryKeys(previous, "returns"))),
     readSource(() => readNotifications(siteId, now, carryKeys(previous, "notifications"))),
     readSource(() => readFulfillments(siteId, now, settings, carryKeys(previous, "fulfillments"))),
-    readSource(() => readDeliveries(siteId, now, previous)),
+    readSource(() => readDeliveries(siteId, now, previous, "deliveries")),
+    readSource(() => readDeliveries(siteId, now, previous, "returnDeliveries")),
+    readSource(() => readDeliveries(siteId, now, previous, "exchangeDeliveries")),
   ]);
   const payment = await readShopCheckDisputes(siteId, now, previous, fulfillments);
-  return { inventory, returns, notifications, deliveries, ...payment };
+  return {
+    inventory,
+    returns,
+    notifications,
+    deliveries,
+    returnDeliveries,
+    exchangeDeliveries,
+    ...payment,
+  };
 }

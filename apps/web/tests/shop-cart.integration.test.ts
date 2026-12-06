@@ -10,6 +10,7 @@ import {
 } from "@nexpress/core";
 import {
   npIsShopCheckState,
+  npIsShopShiftReport,
   npIsShopDisputeReview,
   npIsShopReturnReview,
   npIsShopReturnInventoryResult,
@@ -47,9 +48,11 @@ import {
   npRequireStoredShopPaymentDispute,
   npShopPaymentDisputeLimits,
   npShopPaymentDisputeStorageKey,
+  npRequireFreshShopTrackingEvent,
   npRequireStoredShopTrackingReceipt,
   npShopTrackingEventDigest,
   npShopTrackingLimits,
+  npShopReturnTrackingReceiptStorageKey,
   npShopTrackingReceiptStorageKey,
   npShopTrackingStorageKey,
   readShopShiftReport,
@@ -593,6 +596,43 @@ async function expectNoDeliveryIssues(siteId: string, userId: string) {
   const { report } = await check(0);
   expect(report?.coverage.deliveries).toBe("complete");
   expect(report?.items.filter((item) => item.source === "deliveries")).toEqual([]);
+}
+
+async function openAfterSaleDeliveryCheck(
+  userId: string,
+  source: "returnDeliveries" | "exchangeDeliveries",
+  key: string,
+  occurredAt: string,
+) {
+  const staff = { kind: "staff", userId } as const;
+  const check = await enableShopCheck("default", userId);
+  const readShift = (since: number) => withCurrentSite("default", () => readShopShiftReport(since));
+  const review = () => dispatchDeliveryReview(key, staff);
+  async function nextShift(since: number) {
+    await check(since);
+    const shift = await readShift(since);
+    expect(npIsShopShiftReport(shift)).toBe(true);
+    expect(shift).toMatchObject({
+      nextSequence: since + 1,
+      historyGap: false,
+      checks: [{ sequence: since + 1 }],
+    });
+    return shift.checks[0]!;
+  }
+  const first = await nextShift(0);
+  expect(first.coverage[source]).toBe("complete");
+  expect(first.items.filter((item) => item.source === source)).toMatchObject([
+    { key, priority: "urgent", status: "new", evidence: expect.stringContaining(occurredAt) },
+  ]);
+  expect(first.items.filter((item) => item.source === "deliveries")).toEqual([]);
+  const detail = await review();
+  expect(detail.ok).toBe(true);
+  expect(detail.data).toEqual({
+    key,
+    siteId: "default",
+    current: { status: "exception", occurredAt },
+  });
+  return { first, nextShift, readShift, review };
 }
 
 describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
@@ -9238,6 +9278,11 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
             orderId: request.orderId,
             cancelledAt: request.requestedAt,
           }),
+          verifyTrackingWebhook: ({ rawBody, receivedAt }) =>
+            npRequireFreshShopTrackingEvent(
+              JSON.parse(new TextDecoder().decode(rawBody)),
+              new Date(receivedAt),
+            ),
           verifyReturnTrackingWebhook: ({ rawBody }) =>
             JSON.parse(new TextDecoder().decode(rawBody)) as never,
           readReturnTracking,
@@ -9338,18 +9383,84 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
       configuredShopCall(returnShop, "POST", "/carrier/return-tracking/webhook", {
         rawBody: new TextEncoder().encode(JSON.stringify(event)),
       });
+    const exceptionAt = new Date(signedAt.getTime() - 2_000).toISOString();
     expect(
       await webhook({
         ...reverseEvent,
         eventId: "return_tracking_exception",
         status: "exception",
-        occurredAt: new Date(signedAt.getTime() - 2_000).toISOString(),
+        occurredAt: exceptionAt,
       }),
     ).toMatchObject({
       status: 200,
       body: { receipt: { outcome: "advanced", trackingStatus: "exception" } },
     });
-    await expectNoDeliveryIssues("default", staff.userId);
+    const key = `return-tracking:${ids.orderId}:${returnId}:${logistics.id}`;
+    const receiptKey = `return:${ids.orderId}:${returnId}:receipt`;
+    const { first, nextShift, review } = await openAfterSaleDeliveryCheck(
+      staff.userId,
+      "returnDeliveries",
+      key,
+      exceptionAt,
+    );
+    const db = await getTestDb();
+    const [booked] = await db
+      .select({ value: npPluginStorage.value })
+      .from(npPluginStorage)
+      .where(
+        and(
+          eq(npPluginStorage.siteId, "default"),
+          eq(npPluginStorage.pluginId, "shop"),
+          eq(npPluginStorage.key, `carrier-booking:${ids.orderId}`),
+        ),
+      );
+    const outbound = npRequireStoredShopCarrierBooking(booked?.value);
+    const originalDeliveredAt = new Date().toISOString();
+    expect(
+      await configuredShopCall(returnShop, "POST", "/carrier/tracking/webhook", {
+        rawBody: new TextEncoder().encode(
+          JSON.stringify({
+            contract: "np.shop-tracking-event.v1",
+            eventId: "original_delivery_during_return",
+            shipmentId: outbound.id,
+            orderId: ids.orderId,
+            bookingReference: outbound.bookingReference,
+            trackingNumber: outbound.trackingNumber,
+            status: "delivered",
+            occurredAt: originalDeliveredAt,
+            signedAt: originalDeliveredAt,
+          }),
+        ),
+      }),
+    ).toMatchObject({
+      status: 200,
+      body: { receipt: { outcome: "advanced", trackingStatus: "delivered" } },
+    });
+    const originalDelivered = await nextShift(first.sequence);
+    expect(originalDelivered.items.find((item) => item.key === key)).toMatchObject({
+      status: "ongoing",
+      evidence: expect.stringContaining(exceptionAt),
+    });
+    const otherSite = "other-returns-store";
+    await db.insert(npSites).values({ id: otherSite, name: "Other returns store" });
+    const exceptionReceipt = npShopReturnTrackingReceiptStorageKey(
+      "test-carrier",
+      "return_tracking_exception",
+    );
+    const receiptAt = (siteId: string) =>
+      and(
+        eq(npPluginStorage.siteId, siteId),
+        eq(npPluginStorage.pluginId, "shop"),
+        eq(npPluginStorage.key, exceptionReceipt),
+      );
+    await db.update(npPluginStorage).set({ siteId: otherSite }).where(receiptAt("default"));
+    expect(await review()).toMatchObject({ ok: true, data: { key, current: null } });
+    const uncertain = await nextShift(originalDelivered.sequence);
+    expect(uncertain.items.find((item) => item.key === key)).toMatchObject({
+      status: "unconfirmed",
+      evidence: expect.stringContaining(exceptionAt),
+    });
+    await db.update(npPluginStorage).set({ siteId: "default" }).where(receiptAt(otherSite));
     expect(await webhook()).toMatchObject({
       status: 200,
       body: { receipt: { outcome: "advanced", trackingStatus: "in-transit" }, duplicate: false },
@@ -9373,7 +9484,6 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
         },
       },
     });
-    const db = await getTestDb();
     expect(
       await db
         .select({ stockQuantity: shopProductsTable.stockQuantity })
@@ -9389,6 +9499,19 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
         ),
       ),
     ).toMatchObject({ ok: true, data: expect.stringContaining("1 advanced") });
+    const deliveredAt = readReturnTracking.mock.calls[0]![0].requestedAt;
+    expect(await review()).toMatchObject({
+      ok: true,
+      data: { key, current: { status: "delivered", occurredAt: deliveredAt } },
+    });
+    const arrived = await nextShift(uncertain.sequence);
+    expect(arrived.items.find((item) => item.key === key)).toMatchObject({
+      status: "resolved",
+      evidence: expect.stringContaining(deliveredAt),
+    });
+    expect(arrived.items.find((item) => item.key === receiptKey)).toMatchObject({
+      status: "ongoing",
+    });
     expect(readReturnTracking).toHaveBeenCalledTimes(1);
     expect(
       await configuredShopCall(returnShop, "GET", "/orders", { ...owner, id: ids.orderId }),
@@ -9455,6 +9578,15 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
         },
       },
     });
+    const received = await nextShift(arrived.sequence);
+    expect(received.items.find((item) => item.key === receiptKey)?.status).toBe("resolved");
+    for (const value of [
+      reverseEvent.returnReference,
+      reverseEvent.trackingNumber,
+      "Private Return Street",
+    ]) {
+      expect(JSON.stringify(arrived)).not.toContain(value);
+    }
     const stored = await db
       .select({ key: npPluginStorage.key, value: npPluginStorage.value })
       .from(npPluginStorage)
@@ -10705,18 +10837,25 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
         rawBody: new TextEncoder().encode(JSON.stringify(event)),
         headers: { "x-carrier-signature": "valid" },
       });
+    const exceptionAt = new Date(Date.parse(exchangeTrackingAt) - 1_000).toISOString();
     expect(
       await exchangeWebhook({
         ...exchangeTrackingEvent,
         eventId: "exchange_tracking_exception",
         status: "exception",
-        occurredAt: new Date(Date.parse(exchangeTrackingAt) - 1_000).toISOString(),
+        occurredAt: exceptionAt,
       }),
     ).toMatchObject({
       status: 200,
       body: { receipt: { outcome: "advanced", trackingStatus: "exception" } },
     });
-    await expectNoDeliveryIssues("default", staff.userId);
+    const key = `exchange-tracking:${ids.orderId}:${processingOrder.exchange.id}:${exchangeBookingRow.bookingId}`;
+    const { first, nextShift, readShift, review } = await openAfterSaleDeliveryCheck(
+      staff.userId,
+      "exchangeDeliveries",
+      key,
+      exceptionAt,
+    );
     expect(
       (
         await dispatchDeliveryReview(`tracking:${ids.orderId}:${exchangeBookingRow.bookingId}`, {
@@ -10731,6 +10870,27 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
         receipt: { outcome: "advanced", trackingStatus: "in-transit" },
       },
     });
+    expect(await review()).toMatchObject({
+      ok: true,
+      data: { key, current: { status: "in-transit", occurredAt: exchangeTrackingAt } },
+    });
+    const storedBeforeCheck = await readShift(0);
+    expect(storedBeforeCheck.checks[0]?.items.find((item) => item.key === key)).toMatchObject({
+      status: "new",
+      evidence: expect.stringContaining(exceptionAt),
+    });
+    const resumed = await nextShift(first.sequence);
+    expect(resumed.items.find((item) => item.key === key)).toMatchObject({
+      status: "resolved",
+      evidence: expect.stringContaining(exchangeTrackingAt),
+    });
+    for (const value of [
+      exchangeTrackingEvent.bookingReference,
+      exchangeTrackingEvent.trackingNumber,
+      "exchange-owner@example.com",
+    ]) {
+      expect(JSON.stringify(resumed)).not.toContain(value);
+    }
     expect(await orderCall("GET", { ...owner, orderId: ids.orderId })).toMatchObject({
       body: {
         order: {

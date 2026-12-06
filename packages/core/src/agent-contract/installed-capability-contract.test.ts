@@ -92,7 +92,7 @@ describe("installed framework capability projection", () => {
       createHash("sha256")
         .update(JSON.stringify(npAgentInstalledCapabilityDescriptorsV1))
         .digest("hex"),
-    ).toMatchInlineSnapshot(`"9996f3f6349867b327e10ae887f8e75a83ed3e1135fdd66124ddab708e3d0888"`);
+    ).toMatchInlineSnapshot(`"23ad96e0091fbf3c42db8bdc1058476756c2d18853036d6c0554c68276d2bc6e"`);
   });
   it("reuses the whole wire and closes every workflow object", () => {
     expect(Object.keys(npAgentChangeSetWireSchemaV1.properties as object)).toEqual(
