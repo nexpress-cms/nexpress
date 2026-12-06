@@ -1,5 +1,17 @@
 # @nexpress/plugin-forum
 
+## 0.4.8
+
+### Patch Changes
+
+- 2ebfae0: Read the community daily operations report, carry unresolved moderation work and member questions between shifts, and recheck their outcomes against the original records. Dedicated workers now invalidate the web cache after collection changes.
+- Updated dependencies [2ebfae0]
+- Updated dependencies [2ebfae0]
+  - @nexpress/core@0.4.8
+  - @nexpress/plugin-sdk@0.4.8
+  - @nexpress/editor@0.4.8
+  - @nexpress/next@0.4.8
+
 ## 0.4.7
 
 ### Patch Changes

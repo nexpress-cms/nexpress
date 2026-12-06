@@ -1,5 +1,17 @@
 # @nexpress/theme-default
 
+## 0.4.8
+
+### Patch Changes
+
+- Updated dependencies [2ebfae0]
+- Updated dependencies [2ebfae0]
+  - @nexpress/core@0.4.8
+  - @nexpress/blocks@0.4.8
+  - @nexpress/editor@0.4.8
+  - @nexpress/next@0.4.8
+  - @nexpress/theme@0.4.8
+
 ## 0.4.7
 
 ### Patch Changes

@@ -1,5 +1,12 @@
 # @nexpress/core
 
+## 0.4.8
+
+### Patch Changes
+
+- 2ebfae0: Read the community daily operations report, carry unresolved moderation work and member questions between shifts, and recheck their outcomes against the original records. Dedicated workers now invalidate the web cache after collection changes.
+- 2ebfae0: Track low stock, returns, failed order notifications, delayed dispatch, payment disputes and outbound delivery exceptions in scheduled Shop checks. Staff can review the evidence in Agent Studio, and site-authorized agents can read shift reports showing which items still need attention.
+
 ## 0.4.7
 
 ### Patch Changes

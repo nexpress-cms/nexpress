@@ -1,5 +1,13 @@
 # @nexpress/wp-import
 
+## 0.4.8
+
+### Patch Changes
+
+- Updated dependencies [2ebfae0]
+- Updated dependencies [2ebfae0]
+  - @nexpress/core@0.4.8
+
 ## 0.4.7
 
 ### Patch Changes
