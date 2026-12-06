@@ -8,6 +8,7 @@ import {
   npShopDispatchReviewActions,
   npShopDispatchShipmentActions,
   npShopDisputeReviewActions,
+  npShopRefundReviewActions,
   npShopOperationsRecipe,
   npShopReplenishmentPlanAction,
   npShopNotificationRetryActions,
@@ -40,6 +41,7 @@ export async function getShopOperationsRecipeAvailability() {
     ids.every((id) => actions.has(id) && declared.followUpActionIds?.includes(id));
   return {
     deliveryReviewAvailable: hasFollowUps([npShopDeliveryReviewActions.review]),
+    refundReviewAvailable: hasFollowUps([npShopRefundReviewActions.review]),
     disputeReviewAvailable: hasFollowUps([npShopDisputeReviewActions.review]),
     dispatchReviewAvailable: hasFollowUps(Object.values(npShopDispatchReviewActions)),
     dispatchShipment: hasFollowUps([npShopDispatchShipmentActions.review])

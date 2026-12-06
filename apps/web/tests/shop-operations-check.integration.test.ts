@@ -256,6 +256,7 @@ describe.skipIf(skipIfNoTestDb())("Shop operations recipe", () => {
       deliveries: "complete",
       returnDeliveries: "complete",
       exchangeDeliveries: "complete",
+      refunds: "complete",
     });
     expect(first?.items).toHaveLength(3);
     expect(first?.items.every((item) => item.status === "new" && item.priority === "urgent")).toBe(
@@ -598,12 +599,14 @@ describe.skipIf(skipIfNoTestDb())("Shop operations recipe", () => {
     const scanned = await action(recipe.run, { siteId, revision: 1, sequence: report.sequence });
     expect(legacy.checks[0].coverage).not.toHaveProperty("disputes");
     expect(legacy.checks[0].coverage).not.toHaveProperty("deliveries");
+    expect(legacy.checks[0].coverage).not.toHaveProperty("refunds");
     expect(scanned.report?.coverage).toMatchObject({
       fulfillments: "complete",
       disputes: "complete",
       deliveries: "complete",
       returnDeliveries: "complete",
       exchangeDeliveries: "complete",
+      refunds: "complete",
     });
     const updated = await action(recipe.configure, {
       siteId,

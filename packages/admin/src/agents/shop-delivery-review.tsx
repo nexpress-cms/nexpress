@@ -17,6 +17,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "../ui/dialog.js";
+import { ShopObservationComparison } from "./shop-observation-comparison.js";
 import { useShopStaffReview } from "./shop-staff-review.js";
 
 const carrierStatuses = {
@@ -38,42 +39,28 @@ export function ShopDeliveryEvidence({
   error: string;
 }) {
   return (
-    <div className="grid gap-4 text-sm sm:grid-cols-2">
-      <div className="min-w-0 space-y-1">
-        <h3 className="font-semibold">Saved observation</h3>
-        <p>{savedStatus}</p>
-        <p>{item.evidence}</p>
-        <p>
-          Last observed{" "}
-          <time dateTime={item.observedAt}>{new Date(item.observedAt).toLocaleString()}</time>
-        </p>
-      </div>
-      <div className="min-w-0 space-y-1">
-        <h3 className="font-semibold">Current carrier evidence</h3>
-        <div role="status" aria-atomic="true">
-          {current && (
-            <>
-              <p>{carrierStatuses[current.status]}</p>
-              <p>
-                Carrier event{" "}
-                <time dateTime={current.occurredAt}>
-                  {new Date(current.occurredAt).toLocaleString()}
-                </time>
-              </p>
-            </>
-          )}
-          {current === null && (
-            <p>Needs confirmation. Current tracking for this shipment could not be verified.</p>
-          )}
-          {current === undefined && !error && <p>Reading current tracking…</p>}
-        </div>
-        {error && (
-          <p role="alert" className="text-destructive">
-            {error}
+    <ShopObservationComparison
+      item={item}
+      savedStatus={savedStatus}
+      currentHeading="Current carrier evidence"
+      error={error}
+    >
+      {current && (
+        <>
+          <p>{carrierStatuses[current.status]}</p>
+          <p>
+            Carrier event{" "}
+            <time dateTime={current.occurredAt}>
+              {new Date(current.occurredAt).toLocaleString()}
+            </time>
           </p>
-        )}
-      </div>
-    </div>
+        </>
+      )}
+      {current === null && (
+        <p>Needs confirmation. Current tracking for this shipment could not be verified.</p>
+      )}
+      {current === undefined && !error && <p>Reading current tracking…</p>}
+    </ShopObservationComparison>
   );
 }
 

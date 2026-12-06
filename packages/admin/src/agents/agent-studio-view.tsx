@@ -182,8 +182,9 @@ export function AgentStudioView({
             </CardTitle>
           </CardHeader>
           <CardContent className="text-sm">
-            Review stock, delayed dispatch, shipment exceptions, payment disputes, overdue returns,
-            and failed order notifications. Set the schedule and follow up on the last check.
+            Review stock, delayed dispatch, shipment exceptions, payment disputes, unfinished
+            refunds, overdue returns, and failed order notifications. Set the schedule and follow up
+            on the last check.
           </CardContent>
         </Card>
       ) : null}

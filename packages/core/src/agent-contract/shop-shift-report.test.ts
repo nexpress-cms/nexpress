@@ -6,7 +6,12 @@ import {
   npProjectShopShiftReport,
   npShopShiftReportOutputSchema,
 } from "./shop-shift-report.js";
-import type { NpShopCheckReport, NpShopCheckState } from "./shop-operations.js";
+import {
+  npIsShopRefundReview,
+  npShopOperationsRecipe,
+  type NpShopCheckReport,
+  type NpShopCheckState,
+} from "./shop-operations.js";
 
 const at = (hour: number) => new Date(Date.UTC(2026, 0, 2, hour)).toISOString();
 function report(sequence: number, hour: number): NpShopCheckReport {
@@ -125,6 +130,89 @@ describe("Shop shift report", () => {
       hasMore: false,
       historyGap: false,
     });
+  });
+
+  it("returns a busy observation whole when adding refunds takes it above the multi-check budget", () => {
+    const busy = report(1, 1);
+    const next = report(2, 2);
+    const order = "10000000-0000-4000-8000-000000000000";
+    const casesPerSource = npShopOperationsRecipe.maxTrackedItemsPerSource;
+    for (const source of npShopOperationsRecipe.sources) {
+      busy.coverage[source] = "complete";
+      for (let i = 0; i < 2 * casesPerSource; i++) {
+        const id = `10000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+        const identities = {
+          inventory: [`product:${id}`, "/admin/plugins/shop"],
+          returns: [`return:${order}:${id}:receipt`, "/admin/plugins/shop#shop-returns"],
+          notifications: [
+            `notification:${order}:order.paid:${id}:email`,
+            "/admin/plugins/shop#shop-order-notifications",
+          ],
+          fulfillments: [`fulfillment:${id}`, "/admin/plugins/shop#shop-fulfillments"],
+          disputes: [
+            `payment-dispute:local:${String(i).padStart(64, "0")}`,
+            "/admin/plugins/shop#shop-payment-disputes",
+          ],
+          deliveries: [`tracking:${order}:${id}`, "/admin/plugins/shop#shop-tracking-events"],
+          returnDeliveries: [
+            `return-tracking:${order}:${id}:${id}`,
+            "/admin/plugins/shop#shop-return-tracking-events",
+          ],
+          exchangeDeliveries: [
+            `exchange-tracking:${order}:${id}:${id}`,
+            "/admin/plugins/shop#shop-tracking-events",
+          ],
+          refunds: [`refund:${order}:${id}`, "/admin/plugins/shop#shop-refunds"],
+        };
+        const [key, href] = identities[source];
+        busy.items.push({
+          source,
+          key,
+          href,
+          label: "Observed item",
+          evidence: "Recorded in Shop.",
+          nextAction: "Check the current record.",
+          priority: "attention",
+          status: i < casesPerSource ? "ongoing" : "resolved",
+          firstSeenAt: at(0),
+          observedAt: at(1),
+        });
+      }
+    }
+    const page = npProjectShopShiftReport({
+      state: state(next),
+      sinceSequence: 0,
+      now: at(2),
+      scheduleStartedAt: at(0),
+      history: [busy, next].map((entry) => ({ report: entry, gapDueAt: null })),
+    });
+    expect(npIsShopShiftReport(page)).toBe(true);
+    expect(page.nextSequence).toBe(busy.sequence);
+    expect(page.hasMore).toBe(true);
+    expect(page.checks[0].items).toHaveLength(busy.items.length);
+  });
+
+  it("accepts only a scoped refund identity, status and timestamp in a staff review", () => {
+    const order = "10000000-0000-4000-8000-000000000000";
+    const refund = "20000000-0000-4000-8000-000000000000";
+    const returned = "30000000-0000-4000-8000-000000000000";
+    for (const key of [
+      `refund:${order}:${refund}`,
+      `partial-refund:${order}:${returned}:${refund}`,
+    ]) {
+      const current = { status: "provider-confirmed", updatedAt: at(2) };
+      const review = { siteId: "default", key, current };
+      expect(npIsShopRefundReview(review)).toBe(true);
+      expect(npIsShopRefundReview({ ...review, current: null })).toBe(true);
+      for (const invalid of [
+        { ...review, key: key + ":extra" },
+        { ...review, key: `partial-refund:${order}:${refund}` },
+        { ...review, current: { ...current, status: "paid" } },
+        { ...review, current: { ...current, updatedAt: "yesterday" } },
+        { ...review, current: { ...current, refundReference: "private" } },
+      ])
+        expect(npIsShopRefundReview(invalid)).toBe(false);
+    }
   });
 
   it("reads saved checks alongside dispute observations and rejects exposed references or invalid links", () => {

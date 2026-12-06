@@ -9,6 +9,7 @@ import {
 import {
   npIsShopCheckState,
   npShopDeliveryReviewActions,
+  npShopRefundReviewActions,
   npShopDispatchShipmentActions,
   npShopDisputeReviewActions,
   npShopOperationsRecipe as recipe,
@@ -26,12 +27,14 @@ try {
       );
       assert.ok(registered?.followUpActionIds?.includes(npShopDispatchShipmentActions.ship));
       assert.ok(registered?.followUpActionIds?.includes(npShopDisputeReviewActions.review));
-      assert.ok(registered?.followUpActionIds?.includes(npShopDeliveryReviewActions.review));
-      assert.ok(
-        getRegisteredPluginActions("shop").some(
-          (action) => action.id === npShopDeliveryReviewActions.review && action.kind === "action",
-        ),
-      );
+      for (const id of [npShopDeliveryReviewActions.review, npShopRefundReviewActions.review]) {
+        assert.ok(registered?.followUpActionIds?.includes(id));
+        assert.ok(
+          getRegisteredPluginActions("shop").some(
+            (action) => action.id === id && action.kind === "action",
+          ),
+        );
+      }
       const staff = { kind: "staff", userId: randomUUID() };
       async function call(id, input) {
         const result = await dispatchPluginAction("shop", id, input, staff);
@@ -52,12 +55,12 @@ try {
         sequence: 0,
       });
       assert.equal(checked.report?.sequence, 1);
-      for (const source of ["deliveries", "returnDeliveries", "exchangeDeliveries"])
+      for (const source of ["deliveries", "returnDeliveries", "exchangeDeliveries", "refunds"])
         assert.ok(recipe.sources.includes(source));
       for (const source of recipe.sources)
         assert.equal(checked.report.coverage[source], "complete", source);
       console.log(
-        "Installed Shop recipe completed a store check including outbound, return and replacement shipment exceptions.",
+        "Installed Shop recipe completed a store check including shipment exceptions and unfinished refunds.",
       );
     });
   } finally {
