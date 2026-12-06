@@ -9,6 +9,7 @@ import { ShopCheckResults } from "./agent-shop-operations.js";
 import { ShopDeliveryEvidence } from "./shop-delivery-review.js";
 import { ShopDispatchShipment } from "./shop-dispatch-shipment.js";
 import { ShopDisputeEvidence } from "./shop-dispute-review.js";
+import { ShopRefundEvidence } from "./shop-refund-review.js";
 
 vi.mock("next/link", () => ({ default: "a" }));
 
@@ -65,12 +66,16 @@ it("keeps stale evidence visible without recommending a previous action or claim
   expect(older).toMatch(/Return shipment exceptions<\/dt><dd>Not checked<\/dd>/);
   expect(older).toMatch(/Replacement shipment exceptions<\/dt><dd>Not checked<\/dd>/);
   expect(older).not.toContain("No items need follow-up");
+  const beforeRefunds = {
+    ...outboundOnly,
+    returnDeliveries: "complete",
+    exchangeDeliveries: "complete",
+  } as const;
+  const beforeRefundTracking = render({ ...report, items: [], coverage: beforeRefunds });
+  expect(beforeRefundTracking).toMatch(/Unfinished refunds<\/dt><dd>Not checked<\/dd>/);
+  expect(beforeRefundTracking).not.toContain("No items need follow-up");
   expect(
-    render({
-      ...report,
-      items: [],
-      coverage: { ...outboundOnly, returnDeliveries: "complete", exchangeDeliveries: "complete" },
-    }),
+    render({ ...report, items: [], coverage: { ...beforeRefunds, refunds: "complete" } }),
   ).toContain("No items need follow-up");
 });
 
@@ -261,6 +266,69 @@ it("opens the exact outbound shipment and keeps the saved observation beside cur
   expect(resumed).toContain(`dateTime="${occurredAt}"`);
   expect(unconfirmed).toContain("Needs confirmation");
   expect(unconfirmed).not.toContain("Carrier event");
+});
+
+it("opens each reported refund and retains the saved observation when checking completion", () => {
+  const orderId = "12345678-1234-4123-8123-123456789abc";
+  const returnId = "12345678-1234-4123-8123-123456789abd";
+  const refundId = "12345678-1234-4123-8123-123456789abe";
+  const observedAt = "2026-12-06T08:00:00.000Z";
+  const updatedAt = "2026-12-06T09:30:00.000Z";
+  const full: NpShopCheckReport["items"][number] = {
+    key: `refund:${orderId}:${refundId}`,
+    label: `Order ${orderId}`,
+    source: "refunds",
+    status: "ongoing",
+    priority: "urgent",
+    evidence: "The full refund requires staff review.",
+    nextAction: "Check the refund status.",
+    href: "/admin/plugins/shop#shop-refunds",
+    firstSeenAt: observedAt,
+    observedAt,
+  };
+  const partial = {
+    ...full,
+    key: `partial-refund:${orderId}:${returnId}:${refundId}`,
+    href: "/admin/plugins/shop#shop-partial-refunds",
+  };
+  const report: NpShopCheckReport = {
+    sequence: 2,
+    checkedAt: observedAt,
+    coverage: {
+      inventory: "complete",
+      returns: "complete",
+      notifications: "complete",
+      refunds: "complete",
+    },
+    items: [full, partial],
+  };
+  const fallback = renderToStaticMarkup(<ShopCheckResults report={report} />);
+  for (const { href } of report.items) expect(fallback).toContain(`href="${href}"`);
+  expect(fallback).not.toContain('aria-haspopup="dialog"');
+  const installed = renderToStaticMarkup(
+    <ShopCheckResults report={report} refundReviewSiteId="default" />,
+  );
+  expect(installed.match(/aria-haspopup="dialog"/g)).toHaveLength(2);
+  expect(installed).toContain(`Full refund · Order ${orderId}`);
+  expect(installed).toContain(`Return partial refund · Order ${orderId}`);
+  const saved = { item: full, savedStatus: "Still open", error: "" };
+  const confirmed = renderToStaticMarkup(
+    <ShopRefundEvidence {...saved} current={{ status: "provider-confirmed", updatedAt }} />,
+  );
+  expect(confirmed).toContain("Provider confirmed · awaiting completion in Shop");
+  expect(confirmed).not.toContain("Refund completed in Shop");
+  const complete = renderToStaticMarkup(
+    <ShopRefundEvidence {...saved} current={{ status: "refunded", updatedAt }} />,
+  );
+  expect(complete).toContain("Refund completed in Shop");
+  expect(complete).toContain(`dateTime="${updatedAt}"`);
+  const missing = renderToStaticMarkup(<ShopRefundEvidence {...saved} current={null} />);
+  expect(missing).toContain("Needs confirmation");
+  expect(missing).not.toContain("Refund completed in Shop");
+  for (const html of [confirmed, complete, missing]) {
+    expect(html).toContain(full.evidence);
+    expect(html).toContain(`dateTime="${observedAt}"`);
+  }
 });
 
 it("keeps saved delivery plans visible for handoff and limits editing to active inventory items", () => {

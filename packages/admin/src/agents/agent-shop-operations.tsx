@@ -7,6 +7,7 @@ import {
   npIsShopReplenishmentPlan,
   npParseShopDeliverySubject,
   npParseShopDispatchKey,
+  npParseShopRefundKey,
   npShopOperationsRecipe,
   npShopReplenishmentPlanAction,
   npShopReplenishmentQuantityLimit,
@@ -26,6 +27,7 @@ import { ShopDeliveryReview } from "./shop-delivery-review.js";
 import { ShopDispatchReview } from "./shop-dispatch-review.js";
 import { ShopDisputeReview } from "./shop-dispute-review.js";
 import { ShopNotificationRetry } from "./shop-notification-retry.js";
+import { ShopRefundReview } from "./shop-refund-review.js";
 import { ShopReturnInventory } from "./shop-return-inventory.js";
 import { ShopReturnReceipt } from "./shop-return-receipt.js";
 import { ShopReturnReview } from "./shop-return-review.js";
@@ -57,6 +59,7 @@ const sourceNames = {
   returns: "Returns",
   notifications: "Order notifications",
   disputes: "Payment disputes",
+  refunds: "Unfinished refunds",
   deliveries: "Outbound delivery exceptions",
   returnDeliveries: "Return shipment exceptions",
   exchangeDeliveries: "Replacement shipment exceptions",
@@ -254,6 +257,7 @@ function ShopCheckItemTitle({
   dispatchReviewSiteId,
   dispatchShipment,
   disputeReviewSiteId,
+  refundReviewSiteId,
   deliveryReviewSiteId,
   disputes,
 }: {
@@ -261,6 +265,7 @@ function ShopCheckItemTitle({
   dispatchReviewSiteId?: string;
   dispatchShipment?: DispatchShipmentAccess;
   disputeReviewSiteId?: string;
+  refundReviewSiteId?: string;
   deliveryReviewSiteId?: string;
   disputes: NpShopCheckReport["items"];
 }) {
@@ -280,6 +285,19 @@ function ShopCheckItemTitle({
           savedStatus={statusNames[item.status]}
         />
       );
+  }
+  if (refundReviewSiteId && item.source === "refunds") {
+    const refund = npParseShopRefundKey(item.key);
+    if (refund && item.label === `Order ${refund.orderId}`) {
+      return (
+        <ShopRefundReview
+          siteId={refundReviewSiteId}
+          item={item}
+          refund={refund}
+          savedStatus={statusNames[item.status]}
+        />
+      );
+    }
   }
   if (disputeReviewSiteId && item.source === "disputes") {
     const sameOrder = disputes.filter((dispute) => dispute.label === item.label);
@@ -328,6 +346,7 @@ export function ShopCheckResults({
   report,
   onSaveReplenishmentPlan,
   disputeReviewSiteId,
+  refundReviewSiteId,
   deliveryReviewSiteId,
   dispatchReviewSiteId,
   dispatchShipment,
@@ -339,6 +358,7 @@ export function ShopCheckResults({
   report: NpShopCheckReport;
   onSaveReplenishmentPlan?: (key: string, plan: NpShopReplenishmentPlan) => Promise<boolean>;
   disputeReviewSiteId?: string;
+  refundReviewSiteId?: string;
   deliveryReviewSiteId?: string;
   dispatchReviewSiteId?: string;
   dispatchShipment?: DispatchShipmentAccess;
@@ -432,6 +452,7 @@ export function ShopCheckResults({
                     <ShopCheckItemTitle
                       item={item}
                       disputeReviewSiteId={disputeReviewSiteId}
+                      refundReviewSiteId={refundReviewSiteId}
                       deliveryReviewSiteId={deliveryReviewSiteId}
                       disputes={disputes}
                       dispatchReviewSiteId={dispatchReviewSiteId}
@@ -510,6 +531,7 @@ export function ShopCheckResults({
 export function AgentShopOperationsView({
   siteId,
   disputeReviewAvailable = false,
+  refundReviewAvailable = false,
   deliveryReviewAvailable = false,
   dispatchReviewAvailable = false,
   dispatchShipment,
@@ -521,6 +543,7 @@ export function AgentShopOperationsView({
 }: {
   siteId: string;
   disputeReviewAvailable?: boolean;
+  refundReviewAvailable?: boolean;
   deliveryReviewAvailable?: boolean;
   dispatchReviewAvailable?: boolean;
   dispatchShipment?: { manual: boolean };
@@ -651,6 +674,7 @@ export function AgentShopOperationsView({
               }
               notificationRetrySiteId={notificationRetryAvailable ? siteId : undefined}
               disputeReviewSiteId={disputeReviewAvailable ? siteId : undefined}
+              refundReviewSiteId={refundReviewAvailable ? siteId : undefined}
               deliveryReviewSiteId={deliveryReviewAvailable ? siteId : undefined}
               dispatchReviewSiteId={dispatchReviewAvailable ? siteId : undefined}
               dispatchShipment={dispatchShipment && { siteId, ...dispatchShipment }}

@@ -914,7 +914,7 @@ function requireStoredFulfillmentParcelsAtKey(
   return parcels;
 }
 
-function fulfillmentMatchesOrder(
+export function fulfillmentMatchesOrder(
   fulfillment: NpShopStoredFulfillment,
   order: NpShopStoredOrder,
 ): boolean {
@@ -928,7 +928,7 @@ function fulfillmentMatchesOrder(
   );
 }
 
-function refundMatchesOrder(refund: NpShopStoredRefund, order: NpShopStoredOrder): boolean {
+export function refundMatchesOrder(refund: NpShopStoredRefund, order: NpShopStoredOrder): boolean {
   // Refund intents use provider-compatible whole-second precision.
   const requestedAtEnd = new Date(refund.requestedAt).getTime() + 999;
   return (
@@ -946,7 +946,7 @@ function refundMatchesOrder(refund: NpShopStoredRefund, order: NpShopStoredOrder
   );
 }
 
-function requireStoredRefundAtKey(
+export function requireStoredRefundAtKey(
   value: unknown,
   expiresAt: Date | null,
   key: string,

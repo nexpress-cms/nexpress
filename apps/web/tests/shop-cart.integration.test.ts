@@ -19,10 +19,12 @@ import {
   npShopDispatchShipmentActions as shipmentActions,
   npShopDisputeReviewActions as disputeActions,
   npShopOperationsRecipe as recipe,
+  npShopRefundReviewActions as refundActions,
   npShopReturnInventoryActions as inventoryActions,
   npShopReturnReviewActions as reviewActions,
   npShopReturnReceiptActions as receiptActions,
 } from "@nexpress/core/agent-contract";
+import { loadPlugins } from "@nexpress/core/bootstrap";
 import {
   countFollows,
   follow,
@@ -38,6 +40,8 @@ import {
   NpShopPaymentProviderError,
   npAnalyzeStoredShopOrder,
   npRequireShopOrderDraft,
+  npRequireStoredShopRefund,
+  npRequireStoredShopPartialRefund,
   npRequireShopOrder,
   npRequireStoredShopFulfillment,
   npRequireStoredShopCarrierBooking,
@@ -550,7 +554,14 @@ async function setupShopOperationsCheck() {
     });
     expect(requested.status).toBe(200);
     const item = npRequireShopReturn((requested.body as { returnRequest: unknown }).returnRequest);
-    return { orderId, id: item.id, key: `return:${orderId}:${item.id}:review`, detail, quantity };
+    return {
+      orderId,
+      owner,
+      id: item.id,
+      key: `return:${orderId}:${item.id}:review`,
+      detail,
+      quantity,
+    };
   }
   return {
     siteId,
@@ -7055,6 +7066,241 @@ describe.skipIf(skipIfNoTestDb())("shop cart persistence", () => {
         ],
       },
     });
+  });
+
+  it("tracks unfinished full and return partial refunds through exact local completion in the next shift", async () => {
+    const { siteId, dispatch, payOrder, requestReturn, enableCheck } =
+      await setupShopOperationsCheck();
+    const full = await payOrder({ variantSku: null, quantity: 1 });
+    const partial = await requestReturn(1, "Private return detail", {
+      variantSku: null,
+      quantity: 2,
+    });
+    for (const [action, revision] of [
+      ["approveReturn", 1],
+      ["receiveReturn", 2],
+    ] as const) {
+      expect(
+        await dispatch(action, {
+          row: { id: partial.orderId, returnRevision: revision },
+          values: { operatorNote: "" },
+        }),
+      ).toMatchObject({ ok: true });
+    }
+    async function readOrder(subject: typeof full) {
+      const response = await orderCall("GET", { ...subject.owner, orderId: subject.orderId });
+      return npRequireShopOrder((response.body as { order: unknown }).order);
+    }
+    const fullOrder = await readOrder(full);
+    const partialOrder = await readOrder(partial);
+    const requestedAt = new Date().toISOString();
+    function pending(order: typeof fullOrder) {
+      return {
+        id: randomUUID(),
+        orderId: order.id,
+        providerId: "test-pay",
+        orderRevision: order.revision,
+        paymentReference: order.paymentReference,
+        currency: order.currency,
+        reason: "Private refund reason",
+        requestedAt,
+        updatedAt: requestedAt,
+        purgeAt: order.purgeAt,
+        refundedAt: null,
+        refundReference: null,
+      };
+    }
+    const fullRefund = npRequireStoredShopRefund({
+      ...pending(fullOrder),
+      contract: "np.shop-refund-storage.v1",
+      status: "pending",
+      amountMinor: fullOrder.totalMinor,
+      inventoryOutcome: "pending",
+      fulfillmentOutcome: "pending",
+      providerErrorCode: null,
+    });
+    const partialRefund = npRequireStoredShopPartialRefund({
+      ...pending(partialOrder),
+      contract: "np.shop-partial-refund-storage.v1",
+      status: "manual-review",
+      returnId: partial.id,
+      returnRevision: 3,
+      amountMinor: 25_000,
+      allocation: {
+        lines: [{ lineKey: partialOrder.lines[0]!.key, quantity: 1, amountMinor: 25_000 }],
+        itemAmountMinor: 25_000,
+        shippingMinor: 0,
+        taxMinor: 0,
+      },
+      providerErrorCode: "private-provider-error",
+    });
+    const fullStorageKey = "refund:" + full.orderId;
+    const partialStorageKey = "partial-refund:" + partial.orderId;
+    const fullKey = fullStorageKey + ":" + fullRefund.id;
+    const partialKey = partialStorageKey + ":" + partial.id + ":" + partialRefund.id;
+    const db = await getTestDb();
+    const storage = (key: string, site = siteId) =>
+      and(
+        eq(npPluginStorage.siteId, site),
+        eq(npPluginStorage.pluginId, "shop"),
+        eq(npPluginStorage.key, key),
+      );
+    const save = async (key: string, value: typeof fullRefund | typeof partialRefund) => {
+      await db
+        .insert(npPluginStorage)
+        .values({ siteId, pluginId: "shop", key, value, expiresAt: new Date(value.purgeAt) })
+        .onConflictDoUpdate({
+          target: [npPluginStorage.siteId, npPluginStorage.pluginId, npPluginStorage.key],
+          set: { value },
+        });
+    };
+    const rejectedProviderCall = vi.fn(() => {
+      throw new Error("Unexpected payment adapter call");
+    });
+    const local = createShop({
+      payment: {
+        adapter: {
+          id: "test-pay",
+          verifyWebhook: rejectedProviderCall,
+          refundPayment: rejectedProviderCall,
+          refundPaymentPartially: rejectedProviderCall,
+        },
+      },
+    });
+    await loadPlugins([local.plugin]);
+    onTestFinished(async () => {
+      await reloadPlugins();
+    });
+    await save(fullStorageKey, fullRefund);
+    await save(partialStorageKey, partialRefund);
+    const check = await enableCheck();
+    async function nextShift(since: number) {
+      await check(since);
+      const shift = await withCurrentSite(siteId, () => readShopShiftReport(since));
+      expect(npIsShopShiftReport(shift)).toBe(true);
+      expect(shift.checks.map((entry) => entry.sequence)).toEqual([since + 1]);
+      return shift.checks[0]!;
+    }
+    const review = async (key: string, current: { status: string; updatedAt: string } | null) => {
+      expect(await dispatch(refundActions.review, { siteId, key })).toEqual({
+        ok: true,
+        data: { siteId, key, current },
+      });
+    };
+    const first = await nextShift(0);
+    expect(first.coverage.refunds).toBe("complete");
+    expect(
+      first.items
+        .filter((item) => item.source === "refunds")
+        .map((item) => item.key)
+        .sort(),
+    ).toEqual([fullKey, partialKey].sort());
+    for (const key of [fullKey, partialKey])
+      expect(first.items.find((item) => item.key === key)).toMatchObject({
+        status: "new",
+        evidence: expect.stringContaining(requestedAt),
+      });
+    await review(fullKey, { status: "pending", updatedAt: requestedAt });
+    await review(partialKey, { status: "manual-review", updatedAt: requestedAt });
+    expect(
+      await dispatch(refundActions.review, { siteId: "another-shop", key: partialKey }),
+    ).toMatchObject({ ok: false });
+    const otherSite = "other-refund-shop";
+    await db.insert(npSites).values({ id: otherSite, name: "Other refund shop" });
+    await db.update(npPluginStorage).set({ siteId: otherSite }).where(storage(fullStorageKey));
+    await save(partialStorageKey, { ...partialRefund, id: randomUUID() });
+    await review(fullKey, null);
+    await review(partialKey, null);
+    const uncertain = await nextShift(first.sequence);
+    for (const key of [fullKey, partialKey]) {
+      const previous = first.items.find((item) => item.key === key)!;
+      expect(uncertain.items.find((item) => item.key === key)).toMatchObject({
+        status: "unconfirmed",
+        observedAt: previous.observedAt,
+        evidence: previous.evidence,
+      });
+    }
+
+    // Independently recorded provider confirmations still require Shop's own local reconciliation.
+    const confirmedAt = new Date().toISOString();
+    const confirmed = {
+      status: "provider-confirmed",
+      refundedAt: confirmedAt,
+      updatedAt: confirmedAt,
+      providerErrorCode: null,
+    } as const;
+    await save(fullStorageKey, {
+      ...fullRefund,
+      ...confirmed,
+      refundReference: "private-full-reference",
+    });
+    await save(partialStorageKey, {
+      ...partialRefund,
+      ...confirmed,
+      refundReference: "private-partial-reference",
+    });
+    const confirmedShift = await nextShift(uncertain.sequence);
+    for (const key of [fullKey, partialKey]) {
+      await review(key, { status: "provider-confirmed", updatedAt: confirmedAt });
+      expect(confirmedShift.items.find((item) => item.key === key)).toMatchObject({
+        status: "ongoing",
+        evidence: expect.stringContaining(confirmedAt),
+      });
+    }
+    expect(
+      await dispatch("refundOrder", {
+        row: { id: full.orderId, revision: fullOrder.revision },
+        values: { reason: fullRefund.reason },
+      }),
+    ).toMatchObject({ ok: true });
+    expect(
+      await dispatch("partialRefundReturn", {
+        row: {
+          id: partial.orderId,
+          orderRevision: partialOrder.revision,
+          returnId: partial.id,
+          returnRevision: 3,
+        },
+        values: { shippingMinor: "0", taxMinor: "0", reason: partialRefund.reason },
+      }),
+    ).toMatchObject({ ok: true });
+    expect(await readOrder(full)).toMatchObject({
+      status: "refunded",
+      refund: { id: fullRefund.id, status: "refunded" },
+    });
+    expect(await readOrder(partial)).toMatchObject({
+      status: "paid",
+      partialRefund: { id: partialRefund.id, status: "refunded" },
+    });
+    const completed = await nextShift(confirmedShift.sequence);
+    for (const [key, storageKey] of [
+      [fullKey, fullStorageKey],
+      [partialKey, partialStorageKey],
+    ] as const) {
+      const [record] = await db
+        .select({ updatedAt: sql<string>`${npPluginStorage.value}->>'updatedAt'` })
+        .from(npPluginStorage)
+        .where(storage(storageKey));
+      const current = { status: "refunded", updatedAt: record!.updatedAt };
+      await review(key, current);
+      expect(completed.items.find((item) => item.key === key)).toMatchObject({
+        source: "refunds",
+        status: "resolved",
+        evidence: expect.stringContaining(current.updatedAt),
+      });
+    }
+    const history = await withCurrentSite(siteId, () => readShopShiftReport(0));
+    expect(history.checks[0]).toEqual(first);
+    const serialized = JSON.stringify(history);
+    for (const value of [
+      fullRefund.reason,
+      partialRefund.paymentReference,
+      "private-provider-error",
+      "private-full-reference",
+      "private-partial-reference",
+    ])
+      expect(serialized).not.toContain(value);
+    expect(rejectedProviderCall).not.toHaveBeenCalled();
   });
 
   it("resumes local reconciliation from a durable provider-confirmed refund", async () => {

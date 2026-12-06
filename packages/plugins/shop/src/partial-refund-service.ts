@@ -202,7 +202,7 @@ function requireFulfillment(
   return fulfillment;
 }
 
-function requirePartialRefund(
+export function requirePartialRefund(
   value: unknown,
   expiresAt: Date | null,
   key: string,
@@ -220,7 +220,7 @@ function requirePartialRefund(
   return refund;
 }
 
-function requireReturnLogistics(
+export function requireReturnLogistics(
   value: unknown,
   expiresAt: Date | null,
   key: string,
@@ -462,7 +462,7 @@ async function persistOrder(
     });
 }
 
-function matchesOrderAndReturn(
+export function matchesOrderAndReturn(
   refund: NpShopStoredPartialRefund,
   order: NpShopStoredOrder,
   returnRequest: NpShopStoredReturn,
@@ -514,7 +514,7 @@ function samePostageMethod(
   );
 }
 
-function settlementMatchesLogistics(
+export function settlementMatchesLogistics(
   refund: NpShopStoredPartialRefund,
   order: NpShopStoredOrder,
   returnRequest: NpShopStoredReturn,

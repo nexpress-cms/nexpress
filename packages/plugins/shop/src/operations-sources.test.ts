@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { deliveryFact, matchesDeliveryObservation } from "./operations-delivery-check.js";
+import { deliveryFact } from "./operations-delivery-check.js";
+import { matchesShopCheckObservation } from "./operations-report.js";
+import { refundFact } from "./operations-refunds.js";
 import { paymentDisputeFact, projectDisputeDispatchGuidance } from "./operations-disputes.js";
 
 import {
@@ -14,6 +16,39 @@ const id = "11111111-1111-4111-8111-111111111111";
 const orderId = "22222222-2222-4222-8222-222222222222";
 
 describe("Shop operations observations", () => {
+  it("only accepts newer or unchanged refund evidence for the exact saved attempt", () => {
+    const pending = {
+      kind: "partial" as const,
+      key: `partial-refund:${orderId}:${id}:${id}`,
+      orderId,
+      status: "provider-confirmed" as const,
+      updatedAt: "2026-12-01T05:40:00.000Z",
+    };
+    const open = refundFact(pending);
+    const previous = {
+      ...open,
+      source: "refunds" as const,
+      status: "ongoing" as const,
+      firstSeenAt: pending.updatedAt,
+      observedAt: "2026-12-01T06:00:00.000Z",
+    };
+    expect(open.outcome).toBe("open");
+    expect(matchesShopCheckObservation(pending, open, previous)).toBe(true);
+    const finalized = {
+      ...pending,
+      status: "refunded" as const,
+      updatedAt: "2026-12-01T05:50:00.000Z",
+    };
+    const completion = refundFact(finalized);
+    expect(completion.outcome).toBe("resolved");
+    expect(matchesShopCheckObservation(finalized, completion, previous)).toBe(false);
+    const fresh = { ...finalized, updatedAt: "2026-12-01T06:01:00.000Z" };
+    expect(matchesShopCheckObservation(fresh, refundFact(fresh), previous)).toBe(true);
+    expect(
+      matchesShopCheckObservation(fresh, refundFact({ ...fresh, key: "different" }), previous),
+    ).toBe(false);
+  });
+
   it("requires fresh recovery evidence and distinguishes resumed transit from delivery", () => {
     const observedAt = "2026-12-01T05:40:00.000Z";
     const state = {
@@ -34,8 +69,10 @@ describe("Shop operations observations", () => {
         observedAt: "2026-12-01T05:40:00.001Z",
         evidence: "Last recorded exception",
       };
-      expect(matchesDeliveryObservation(observation, fact, previous)).toBe(false);
-      expect(matchesDeliveryObservation(observation, fact, { ...previous, observedAt })).toBe(true);
+      expect(matchesShopCheckObservation(observation, fact, previous)).toBe(false);
+      expect(matchesShopCheckObservation(observation, fact, { ...previous, observedAt })).toBe(
+        true,
+      );
       expect(fact).toMatchObject({
         key: `tracking:${orderId}:${id}`,
         outcome: "resolved",

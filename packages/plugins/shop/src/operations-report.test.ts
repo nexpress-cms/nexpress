@@ -30,6 +30,7 @@ function sources(returns: ShopCheckSources["returns"]): ShopCheckSources {
     fulfillments: { coverage: "complete", facts: [] },
     disputes: { coverage: "complete", facts: [] },
     deliveries: { coverage: "complete", facts: [] },
+    refunds: { coverage: "complete", facts: [] },
     returnDeliveries: { coverage: "complete", facts: [] },
     exchangeDeliveries: { coverage: "complete", facts: [] },
   };

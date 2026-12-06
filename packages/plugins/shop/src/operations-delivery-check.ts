@@ -9,7 +9,7 @@ import { and, eq, gt } from "drizzle-orm";
 import { readVerifiedOutboundTracking } from "./operations-deliveries.js";
 import { readVerifiedExchangeDeliveries } from "./operations-exchange-deliveries.js";
 import { readVerifiedReturnDeliveries } from "./operations-return-deliveries.js";
-import type { ShopCheckFact } from "./operations-report.js";
+import { matchesShopCheckObservation, type ShopCheckFact } from "./operations-report.js";
 import { NP_SHOP_PLUGIN_ID, type NpShopTransaction } from "./order-draft-service.js";
 import { npShopReturnTrackingStorageKey } from "./return-tracking-contract.js";
 import {
@@ -111,20 +111,6 @@ export function deliveryFact(state: DeliveryObservation): ShopCheckFact {
   };
 }
 
-// Repeated reads of the same observation can predate the last check. An older
-// but different observation cannot establish a recovery or replace current evidence.
-export function matchesDeliveryObservation(
-  state: DeliveryObservation,
-  fact: ShopCheckFact,
-  previous: NpShopCheckItem | undefined,
-): boolean {
-  return (
-    !previous ||
-    (fact.key === previous.key &&
-      (state.updatedAt >= previous.observedAt || fact.evidence === previous.evidence))
-  );
-}
-
 export async function readCurrentDeliveryEvidence(
   tx: NpShopTransaction,
   siteId: string,
@@ -150,6 +136,6 @@ export async function readCurrentDeliveryEvidence(
     );
   const verified = await verifiedDeliveryObservations(tx, siteId, target.source, rows, now);
   const state = verified.get(storageKey);
-  if (!state || !matchesDeliveryObservation(state, deliveryFact(state), observation)) return null;
+  if (!state || !matchesShopCheckObservation(state, deliveryFact(state), observation)) return null;
   return { status: state.status, occurredAt: state.occurredAt };
 }

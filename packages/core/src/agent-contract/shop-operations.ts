@@ -9,6 +9,7 @@ const additionalShopCheckSources = [
   "deliveries",
   "returnDeliveries",
   "exchangeDeliveries",
+  "refunds",
 ] as const;
 
 /** A deterministic, Shop-owned Studio recipe. No provider connection or Gateway scope is required. */
@@ -101,6 +102,55 @@ export const npShopReturnReviewActions = {
   review: "reviewOperationsReturn",
   decide: "decideOperationsReturn",
 } as const;
+
+export const npShopRefundReviewActions = { review: "reviewOperationsRefund" } as const;
+
+export const npShopRefundReviewStatuses = [
+  "pending",
+  "provider-confirmed",
+  "manual-review",
+  "refunded",
+] as const;
+export const npShopRefundReviewHrefs = {
+  full: "/admin/plugins/shop#shop-refunds",
+  partial: "/admin/plugins/shop#shop-partial-refunds",
+} as const;
+export type NpShopRefundSubject =
+  | { kind: "full"; orderId: string; refundId: string }
+  | { kind: "partial"; orderId: string; returnId: string; refundId: string };
+
+export function npParseShopRefundKey(key: unknown): NpShopRefundSubject | null {
+  if (typeof key !== "string" || key.length > 200) return null;
+  const parts = key.split(":");
+  if (!parts.slice(1).every((id) => shopUuid.test(id))) return null;
+  if (parts[0] === "refund" && parts.length === 3)
+    return { kind: "full", orderId: parts[1], refundId: parts[2] };
+  if (parts[0] === "partial-refund" && parts.length === 4)
+    return { kind: "partial", orderId: parts[1], returnId: parts[2], refundId: parts[3] };
+  return null;
+}
+
+export interface NpShopRefundReview {
+  siteId: string;
+  key: string;
+  current: { status: (typeof npShopRefundReviewStatuses)[number]; updatedAt: string } | null;
+}
+
+export function npIsShopRefundReview(value: unknown): value is NpShopRefundReview {
+  if (
+    !record(value, ["siteId", "key", "current"]) ||
+    !npIsCanonicalSiteId(value.siteId) ||
+    !npParseShopRefundKey(value.key)
+  )
+    return false;
+  const { current } = value;
+  return (
+    current === null ||
+    (record(current, ["status", "updatedAt"]) &&
+      npShopRefundReviewStatuses.some((status) => status === current.status) &&
+      timestamp(current.updatedAt))
+  );
+}
 
 export const npShopDisputeReviewActions = { review: "reviewOperationsDispute" } as const;
 export const npShopDisputeReviewMaximumPerOrder = 20;
@@ -665,6 +715,7 @@ export interface NpShopCheckReport {
     deliveries?: NpShopCheckCoverage;
     returnDeliveries?: NpShopCheckCoverage;
     exchangeDeliveries?: NpShopCheckCoverage;
+    refunds?: NpShopCheckCoverage;
   };
   items: NpShopCheckItem[];
   /** Observed urgent items beyond tracking capacity. Bounded reads can miss more. */
@@ -733,6 +784,10 @@ function checkTarget(source: unknown, key: string, href: unknown): boolean {
       href === npShopDeliveryReviewHrefs[source] &&
       npParseShopDeliverySubject(key)?.source === source
     );
+  if (source === "refunds") {
+    const refund = npParseShopRefundKey(key);
+    return refund !== null && href === npShopRefundReviewHrefs[refund.kind];
+  }
   if (source === "disputes")
     return href === "/admin/plugins/shop#shop-payment-disputes" && npIsShopDisputeKey(key);
   if (source === "fulfillments")

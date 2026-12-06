@@ -1,5 +1,6 @@
 import {
   npParseShopDeliverySubject,
+  npParseShopRefundKey,
   npShopOperationsRecipe,
   type NpShopCheckReport,
   type NpShopCheckSettings,
@@ -29,12 +30,16 @@ import type { NpShopStoredFulfillment } from "./fulfillment-contract.js";
 import {
   deliveryFact,
   deliveryStorageKey,
-  matchesDeliveryObservation,
   verifiedDeliveryObservations,
   type ShopDeliverySource,
 } from "./operations-delivery-check.js";
+import { refundStorageKey, verifiedRefundObservations, refundFact } from "./operations-refunds.js";
 import { readShopCheckDisputes } from "./operations-disputes.js";
-import type { ShopCheckFact, ShopCheckSources } from "./operations-report.js";
+import {
+  matchesShopCheckObservation,
+  type ShopCheckFact,
+  type ShopCheckSources,
+} from "./operations-report.js";
 import { NP_SHOP_PLUGIN_ID } from "./order-draft-service.js";
 import {
   npShopOrderNotificationKinds,
@@ -287,11 +292,16 @@ const storageFields = {
   expiresAt: npPluginStorage.expiresAt,
 };
 
-type StoredSource = "returns" | "notifications" | "fulfillments" | ShopDeliverySource;
+type StoredSource = "refunds" | "returns" | "notifications" | "fulfillments" | ShopDeliverySource;
 
 function exactStorageKeys(source: StoredSource, carried: Set<string>) {
   const keys = new Set<string>();
   for (const key of carried) {
+    if (source === "refunds") {
+      const target = npParseShopRefundKey(key);
+      if (target) keys.add(refundStorageKey(target));
+      continue;
+    }
     if (
       source === "deliveries" ||
       source === "returnDeliveries" ||
@@ -338,6 +348,52 @@ function storedScan(
   };
 }
 
+async function readRefunds(
+  siteId: string,
+  now: Date,
+  previous: NpShopCheckReport | null,
+): Promise<Source> {
+  const carried = carryKeys(previous, "refunds");
+  const observations = new Map(
+    previous?.items
+      .filter((item) => item.source === "refunds" && carried.has(item.key))
+      .map((item) => [item.key, item]),
+  );
+  const status = sql`${npPluginStorage.value}->>'status'`;
+  const scan = storedScan(
+    siteId,
+    now,
+    carried,
+    "refunds",
+    sql`(${like(npPluginStorage.key, "refund:%")} or ${like(npPluginStorage.key, "partial-refund:%")}) and ${status} is distinct from 'refunded'`,
+    [
+      sql`case when ${status} = 'manual-review' then 0 else 1 end`,
+      asc(sql`${npPluginStorage.value}->>'updatedAt'`),
+    ],
+  );
+  return getDb().transaction(
+    async (tx) => {
+      const rows = await tx
+        .select(storageFields)
+        .from(npPluginStorage)
+        .where(scan.where)
+        .orderBy(...scan.orderBy)
+        .limit(scan.bound + 1);
+      const candidates = rows.slice(0, scan.bound);
+      const verified = await verifiedRefundObservations(tx, siteId, candidates, now);
+      return collectFacts(candidates, carried, rows.length > scan.bound, (row) => {
+        const state = verified.get(row.key);
+        if (!state) throw new Error("Refund evidence is unavailable.");
+        const fact = refundFact(state);
+        if (!matchesShopCheckObservation(state, fact, observations.get(fact.key)))
+          throw new Error("Refund evidence predates the saved observation.");
+        return [fact];
+      });
+    },
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
+}
+
 async function readDeliveries(
   siteId: string,
   now: Date,
@@ -377,7 +433,7 @@ async function readDeliveries(
         const state = verified.get(row.key);
         if (!state) throw new Error("Delivery evidence is unavailable.");
         const fact = deliveryFact(state);
-        if (!matchesDeliveryObservation(state, fact, observations.get(fact.key)))
+        if (!matchesShopCheckObservation(state, fact, observations.get(fact.key)))
           throw new Error("Delivery evidence predates the saved observation.");
         return [fact];
       });
@@ -734,6 +790,7 @@ export async function readShopCheckSources(
     deliveries,
     returnDeliveries,
     exchangeDeliveries,
+    refunds,
   ] = await Promise.all([
     readSource(() => readInventory(siteId, runtime.collections.products, ctx, previous, now)),
     readSource(() => readReturns(siteId, now, settings, carryKeys(previous, "returns"))),
@@ -742,6 +799,7 @@ export async function readShopCheckSources(
     readSource(() => readDeliveries(siteId, now, previous, "deliveries")),
     readSource(() => readDeliveries(siteId, now, previous, "returnDeliveries")),
     readSource(() => readDeliveries(siteId, now, previous, "exchangeDeliveries")),
+    readSource(() => readRefunds(siteId, now, previous)),
   ]);
   const payment = await readShopCheckDisputes(siteId, now, previous, fulfillments);
   return {
@@ -751,6 +809,7 @@ export async function readShopCheckSources(
     deliveries,
     returnDeliveries,
     exchangeDeliveries,
+    refunds,
     ...payment,
   };
 }

@@ -28,6 +28,20 @@ function compareItems(a: NpShopCheckItem, b: NpShopCheckItem): number {
   );
 }
 
+// Repeated reads of the same observation can predate the last check. An older
+// but different observation cannot establish a recovery or replace current evidence.
+export function matchesShopCheckObservation(
+  state: { updatedAt: string },
+  fact: ShopCheckFact,
+  previous: NpShopCheckItem | undefined,
+): boolean {
+  return (
+    !previous ||
+    (fact.key === previous.key &&
+      (state.updatedAt >= previous.observedAt || fact.evidence === previous.evidence))
+  );
+}
+
 function isActive(item: NpShopCheckItem): boolean {
   return item.status !== "resolved" && item.status !== "retired";
 }
@@ -48,6 +62,7 @@ export function composeShopCheckReport(
       fulfillments: "complete",
       disputes: "complete",
       deliveries: "complete",
+      refunds: "complete",
       returnDeliveries: "complete",
       exchangeDeliveries: "complete",
     },

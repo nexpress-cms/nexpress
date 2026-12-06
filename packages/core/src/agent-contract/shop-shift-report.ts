@@ -77,7 +77,7 @@ function missingHistory(since: number, latest: number, checks: readonly ShiftChe
 
 type ShiftObservation = { report: NpShopCheckReport; gapDueAt: string | null };
 
-// Bound a whole page independently of the number of sources a check can cover.
+// Group small checks within this budget. A larger valid check travels alone so its cursor advances.
 const maxPageItems = 768;
 const encoder = new TextEncoder();
 
@@ -87,7 +87,10 @@ export function npShopShiftPageLength(history: readonly ShiftObservation[]): num
   let items = 0;
   let length = 0;
   for (const { report, gapDueAt } of history) {
-    if (length === npShopShiftReportLimits.pageSize || items + report.items.length > maxPageItems)
+    if (
+      length === npShopShiftReportLimits.pageSize ||
+      (length > 0 && items + report.items.length > maxPageItems)
+    )
       break;
     bytes += encoder.encode(JSON.stringify({ ...report, gapDueAt })).length + 1;
     if (bytes > pageBytes) {
@@ -294,7 +297,7 @@ function validPage(v: NpAgentJsonValue): v is NpShopShiftReport {
     )
       return false;
     items += report.items.length;
-    if (items > maxPageItems) return false;
+    if (v.checks.length > 1 && items > maxPageItems) return false;
     if (report.sequence !== sequence + 1) gap = true;
     sequence = report.sequence;
     previousTime = report.checkedAt;
