@@ -1,5 +1,45 @@
 # @nexpress/app
 
+## 0.4.8
+
+### Patch Changes
+
+- 2ebfae0: Read the community daily operations report, carry unresolved moderation work and member questions between shifts, and recheck their outcomes against the original records. Dedicated workers now invalidate the web cache after collection changes.
+- 2ebfae0: Track low stock, returns, failed order notifications, delayed dispatch, payment disputes and outbound delivery exceptions in scheduled Shop checks. Staff can review the evidence in Agent Studio, and site-authorized agents can read shift reports showing which items still need attention.
+- Updated dependencies [2ebfae0]
+- Updated dependencies [2ebfae0]
+  - @nexpress/core@0.4.8
+  - @nexpress/plugin-forum@0.4.8
+  - @nexpress/plugin-shop@0.4.8
+  - @nexpress/admin@0.4.8
+  - @nexpress/plugin-sdk@0.4.8
+  - @nexpress/auth-pages@0.4.8
+  - @nexpress/blocks@0.4.8
+  - @nexpress/editor@0.4.8
+  - @nexpress/gettext@0.4.8
+  - @nexpress/next@0.4.8
+  - @nexpress/plugin-oauth-github@0.4.8
+  - @nexpress/plugin-oauth-google@0.4.8
+  - @nexpress/plugin-reading-time@0.4.8
+  - @nexpress/plugin-seo-audit@0.4.8
+  - @nexpress/theme@0.4.8
+  - @nexpress/theme-community@0.4.8
+  - @nexpress/theme-default@0.4.8
+  - @nexpress/theme-docs@0.4.8
+  - @nexpress/theme-magazine@0.4.8
+  - @nexpress/theme-portfolio@0.4.8
+  - @nexpress/theme-storefront@0.4.8
+  - @nexpress/translation@0.4.8
+  - @nexpress/wp-import@0.4.8
+  - @nexpress/xliff@0.4.8
+  - @nexpress/plugin-block-callout@0.4.8
+  - @nexpress/plugin-block-embed@0.4.8
+  - @nexpress/plugin-block-latest-posts@0.4.8
+  - @nexpress/plugin-block-newsletter@0.4.8
+  - @nexpress/plugin-block-pricing@0.4.8
+  - @nexpress/plugin-block-stats@0.4.8
+  - @nexpress/mcp@0.4.8
+
 ## 0.4.7
 
 ### Patch Changes

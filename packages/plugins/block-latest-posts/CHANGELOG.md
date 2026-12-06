@@ -1,5 +1,13 @@
 # @nexpress/plugin-block-latest-posts
 
+## 0.4.8
+
+### Patch Changes
+
+- Updated dependencies [2ebfae0]
+  - @nexpress/plugin-sdk@0.4.8
+  - @nexpress/blocks@0.4.8
+
 ## 0.4.7
 
 ### Patch Changes

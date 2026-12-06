@@ -1,5 +1,11 @@
 # create-nexpress
 
+## 0.1.43
+
+### Patch Changes
+
+- 2ebfae0: Generate projects with the Shop operations page, community daily report endpoint and worker cache revalidation route. Pin the generated NexPress dependencies to 0.4.8.
+
 ## 0.1.42
 
 ### Patch Changes
