@@ -48,6 +48,8 @@ export function composeShopCheckReport(
       fulfillments: "complete",
       disputes: "complete",
       deliveries: "complete",
+      returnDeliveries: "complete",
+      exchangeDeliveries: "complete",
     },
     items: [],
   };

@@ -5,6 +5,7 @@ import {
   npShopDeliveryReviewActions,
   type NpShopCheckItem,
   type NpShopDeliveryReview,
+  type NpShopDeliverySubject,
 } from "@nexpress/core/agent-contract";
 import { Button } from "../ui/button.js";
 import {
@@ -79,12 +80,12 @@ export function ShopDeliveryEvidence({
 export function ShopDeliveryReview({
   siteId,
   item,
-  shipmentId,
+  shipment,
   savedStatus,
 }: {
   siteId: string;
   item: NpShopCheckItem;
-  shipmentId: string;
+  shipment: NpShopDeliverySubject;
   savedStatus: string;
 }) {
   const { open, changeOpen, review, error } = useShopStaffReview<NpShopDeliveryReview>({
@@ -95,22 +96,41 @@ export function ShopDeliveryReview({
     disabled: false,
     reviewError: "Could not load current tracking for this shipment.",
   });
+  const title = {
+    deliveries: "Outbound shipment",
+    returnDeliveries: "Return shipment",
+    exchangeDeliveries: "Replacement shipment",
+  }[shipment.source];
+  const shipmentId =
+    shipment.source === "returnDeliveries" ? shipment.logisticsId : shipment.shipmentId;
+  const caseLabel =
+    shipment.source === "returnDeliveries"
+      ? `Return ${shipment.returnId}`
+      : shipment.source === "exchangeDeliveries"
+        ? `Exchange ${shipment.exchangeId}`
+        : null;
   return (
     <Dialog open={open} onOpenChange={changeOpen}>
       <h5 className="font-semibold">
         <DialogTrigger asChild>
           <button type="button" className="text-left wrap-anywhere">
-            <span className="sr-only">Review outbound shipment · </span>
-            <span className="block underline">{item.label}</span>
+            <span className="sr-only">Review {title.toLowerCase()} · </span>
+            <span className="block underline">{item.label}</span>{" "}
             <span className="block text-xs font-normal">Shipment {shipmentId}</span>
           </button>
         </DialogTrigger>
       </h5>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Outbound shipment</DialogTitle>
+          <DialogTitle>{title}</DialogTitle>
           <DialogDescription className="wrap-anywhere">
             {item.label}
+            {caseLabel && (
+              <>
+                <br />
+                {caseLabel}
+              </>
+            )}
             <br />
             Shipment {shipmentId}
           </DialogDescription>
@@ -121,6 +141,11 @@ export function ShopDeliveryReview({
           current={review?.current}
           error={error}
         />
+        {shipment.source === "returnDeliveries" && review?.current?.status === "delivered" && (
+          <p className="text-sm">
+            Carrier delivery recorded. Staff confirm warehouse receipt separately.
+          </p>
+        )}
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => changeOpen(false)}>
             Close

@@ -121,7 +121,7 @@ async function readRow(
   return row ?? null;
 }
 
-function requireLogisticsRow(
+export function requireLogisticsRow(
   value: unknown,
   expiresAt: Date | null,
   key: string,
@@ -139,7 +139,11 @@ function requireLogisticsRow(
   return logistics;
 }
 
-function requireReturnRow(value: unknown, expiresAt: Date | null, key: string): NpShopStoredReturn {
+export function requireReturnRow(
+  value: unknown,
+  expiresAt: Date | null,
+  key: string,
+): NpShopStoredReturn {
   const returned = npRequireStoredShopReturn(value);
   if (
     key !== returnKey(returned.orderId) ||
@@ -153,7 +157,7 @@ function requireReturnRow(value: unknown, expiresAt: Date | null, key: string): 
   return returned;
 }
 
-function requireTrackingRow(
+export function requireTrackingRow(
   value: unknown,
   expiresAt: Date | null,
   key: string,
@@ -171,7 +175,7 @@ function requireTrackingRow(
   return tracking;
 }
 
-function requireReceiptRow(
+export function requireReceiptRow(
   value: unknown,
   expiresAt: Date | null,
   key: string,
@@ -331,7 +335,7 @@ function precedence(status: NpShopTrackingStatus): number {
   }
 }
 
-function logisticsMatchesEvent(
+export function logisticsMatchesEvent(
   logistics: NpShopStoredReturnLogistics,
   event: NpShopVerifiedReturnTrackingEvent,
   providerId: string,

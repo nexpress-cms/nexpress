@@ -21,14 +21,15 @@ collections.
 
 Administrators can enable **Agent Studio → Shop operations check** to see which
 low-stock items, overdue returns, failed order notifications, delayed paid orders,
-payment disputes and outbound delivery exceptions need attention. Each item shows
+payment disputes and shipment exceptions need attention. Each item shows
 its evidence, and later checks record the outcome. Open a payment dispute to see
 its latest verified status, reason and any other dispute holding the same order.
 Staff can open a delayed order to start preparation, record a confirmed manual
 shipment or review its carrier booking. When a carrier records a delivery
 exception, staff can open the shipment from the report to compare the saved
 observation with its latest verified carrier event. Subsequent checks show
-whether that shipment resumed transit, was delivered or needs confirmation.
+whether the original shipment, return shipment or same-item replacement resumed transit,
+was delivered or needs confirmation. Staff record physical receipt of a return separately.
 A host can also let a site-bound agent read checks across shifts, including
 resolved orders and missed checks.
 See the [agent shift report](https://github.com/nexpress-cms/nexpress/blob/main/docs/plugin-shop.md#agent-shift-reports) and the [store check guide](https://github.com/nexpress-cms/nexpress/blob/main/docs/plugin-shop.md#agent-studio-store-checks).

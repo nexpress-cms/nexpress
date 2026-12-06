@@ -1,7 +1,7 @@
 import {
   npIsShopCheckSettings,
   npIsShopDisputeKey,
-  npParseShopDeliveryKey,
+  npParseShopDeliverySubject,
   npParseShopDispatchKey,
   npShopDeliveryReviewActions,
   npShopDispatchReviewActions,
@@ -45,7 +45,7 @@ import type { NpPluginContext } from "@nexpress/plugin-sdk";
 import { and, eq, sql } from "drizzle-orm";
 
 import { npRequireShopFulfillmentShipInput } from "./fulfillment-contract.js";
-import { readCurrentDeliveryEvidence } from "./operations-deliveries.js";
+import { readCurrentDeliveryEvidence } from "./operations-delivery-check.js";
 import { readDisputeReview } from "./operations-disputes.js";
 import {
   pruneShiftHistory,
@@ -428,14 +428,14 @@ async function reviewDispute(input: unknown): Promise<NpShopDisputeReview> {
 
 async function reviewDelivery(input: unknown): Promise<NpShopDeliveryReview> {
   if (!hasKeys(input, ["siteId", "key"])) throw new NpValidationError(invalidMessage, []);
-  const target = staffTarget(input, npParseShopDeliveryKey);
+  const target = staffTarget(input, npParseShopDeliverySubject);
   const siteId = await requireSiteId();
   if (target.siteId !== siteId) throw new NpConflictError(refreshMessage);
   return getDb().transaction(
     async (tx) => {
       const { report } = await loadState(siteId, tx);
       const item = report?.items.find(
-        (item) => item.source === "deliveries" && item.key === target.key,
+        (item) => item.source === target.source && item.key === target.key,
       );
       if (!item || item.label !== `Order ${target.orderId}`)
         throw new NpConflictError(refreshMessage);

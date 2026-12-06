@@ -64,28 +64,32 @@ project's existing jobs worker. It checks whether the store is due every 15 minu
 available intervals are 15 minutes, one hour, four hours and one day. A fresh store starts
 with checks disabled. The recipe reads Shop records directly and needs no model connection.
 
-| Signal              | Staff sees                                                                                                                                                | Follow-up                                                                                                                                                                         |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Inventory           | Stock on hand and the configured threshold for a public, tracked product or an enabled option. Zero stock is urgent.                                      | The same product or SKU is checked again. A restock still below the threshold stays open. An explicit withdrawal from sale or tracking closes that watch as no longer applicable. |
-| Returns             | Pending review and receipt show elapsed time against the store target. Overdue stages and received returns requiring inventory reconciliation are urgent. | Approval opens receipt tracking. A recorded receipt closes that stage. If Shop could not restore inventory, a separate item keeps the return visible.                             |
-| Order notifications | Order event, channel, recorded attempts, retry status and whether staff need to intervene.                                                                | A retry remains open until the channel records a send or an explicit suppression. Staff can review one failed event and queue its failed channels for the delivery worker.        |
-| Order fulfillment   | A paid order still awaiting or processing at the dispatch deadline is urgent. The item shows its order ID, stage, elapsed hours and store target.         | The next check follows the same order. A recorded shipment resolves it, and a cancellation ends tracking.                                                                         |
-| Payment disputes    | The order ID, recorded dispute status and what staff should review. A dispute can hold fulfillment and refunds even before the dispatch deadline.         | Each check follows the same dispute and verifies whether other disputes still hold the order.                                                                                     |
-| Delivery exceptions | A carrier exception on an outbound shipment is urgent. The report shows the order and when the carrier recorded the exception.                            | The next check follows the same shipment. It closes the exception when tracking confirms that transport resumed or the parcel was delivered.                                      |
+| Signal                          | Staff sees                                                                                                                                                | Follow-up                                                                                                                                                                         |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Inventory                       | Stock on hand and the configured threshold for a public, tracked product or an enabled option. Zero stock is urgent.                                      | The same product or SKU is checked again. A restock still below the threshold stays open. An explicit withdrawal from sale or tracking closes that watch as no longer applicable. |
+| Returns                         | Pending review and receipt show elapsed time against the store target. Overdue stages and received returns requiring inventory reconciliation are urgent. | Approval opens receipt tracking. A recorded receipt closes that stage. If Shop could not restore inventory, a separate item keeps the return visible.                             |
+| Order notifications             | Order event, channel, recorded attempts, retry status and whether staff need to intervene.                                                                | A retry remains open until the channel records a send or an explicit suppression. Staff can review one failed event and queue its failed channels for the delivery worker.        |
+| Order fulfillment               | A paid order still awaiting or processing at the dispatch deadline is urgent. The item shows its order ID, stage, elapsed hours and store target.         | The next check follows the same order. A recorded shipment resolves it, and a cancellation ends tracking.                                                                         |
+| Payment disputes                | The order ID, recorded dispute status and what staff should review. A dispute can hold fulfillment and refunds even before the dispatch deadline.         | Each check follows the same dispute and verifies whether other disputes still hold the order.                                                                                     |
+| Outbound delivery exceptions    | A carrier exception on an outbound shipment is urgent. The report shows the order and when the carrier recorded the exception.                            | The next check follows the same shipment. It closes the exception when tracking confirms that transport resumed or the parcel was delivered.                                      |
+| Return shipment exceptions      | An exception on a return in transit identifies the order, return and return shipment.                                                                     | Resumed transit or carrier delivery closes the transport exception. Staff record warehouse receipt after inspection.                                                              |
+| Replacement shipment exceptions | An exception on a same-item replacement identifies the order, exchange and replacement shipment.                                                          | A later verified event on that replacement can close its exception independently of the original shipment.                                                                        |
 
 After an order ships, a carrier-reported delivery exception appears in Studio
 and in the agent's shift report. If the carrier later records `out-for-delivery`,
 the next check reports that delivery resumed. A `delivered` event confirms
 delivery. If the tracking record disappears or belongs to a different shipment,
 the original exception stays under **Needs confirmation** with its last verified observation.
-The check reads stored tracking for original outbound shipments. Earlier reports
-show **Not checked** for this source.
+Older checks show **Not checked** for each shipment type they did not cover.
 
 Open a delivery exception in the latest Studio report to compare the saved
 observation with the carrier’s latest verified status and event time for that
 shipment. You can reopen it between checks, even after the event drops out of the
 50 most recent tracking events. The detail shows the original order and shipment
-IDs. If its evidence expires or no longer matches that shipment, **Needs
+IDs. For a return or replacement, the detail also identifies the return or exchange.
+Each check reads the stored carrier events for that exact shipment. A carrier delivery
+on a return leaves warehouse receipt and inventory reconciliation with their existing
+staff workflows. If its evidence expires or no longer matches that shipment, **Needs
 confirmation** appears alongside the saved observation.
 
 For example, when a paid order has a dispute that needs a response, staff can

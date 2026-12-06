@@ -254,6 +254,8 @@ describe.skipIf(skipIfNoTestDb())("Shop operations recipe", () => {
       fulfillments: "complete",
       disputes: "complete",
       deliveries: "complete",
+      returnDeliveries: "complete",
+      exchangeDeliveries: "complete",
     });
     expect(first?.items).toHaveLength(3);
     expect(first?.items.every((item) => item.status === "new" && item.priority === "urgent")).toBe(
@@ -600,6 +602,8 @@ describe.skipIf(skipIfNoTestDb())("Shop operations recipe", () => {
       fulfillments: "complete",
       disputes: "complete",
       deliveries: "complete",
+      returnDeliveries: "complete",
+      exchangeDeliveries: "complete",
     });
     const updated = await action(recipe.configure, {
       siteId,

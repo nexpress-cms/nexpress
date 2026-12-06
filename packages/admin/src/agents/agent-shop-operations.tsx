@@ -5,7 +5,7 @@ import {
   npIsShopCheckSettings,
   npIsShopCheckState,
   npIsShopReplenishmentPlan,
-  npParseShopDeliveryKey,
+  npParseShopDeliverySubject,
   npParseShopDispatchKey,
   npShopOperationsRecipe,
   npShopReplenishmentPlanAction,
@@ -58,6 +58,8 @@ const sourceNames = {
   notifications: "Order notifications",
   disputes: "Payment disputes",
   deliveries: "Outbound delivery exceptions",
+  returnDeliveries: "Return shipment exceptions",
+  exchangeDeliveries: "Replacement shipment exceptions",
 };
 const statusNames = {
   new: "New",
@@ -262,14 +264,19 @@ function ShopCheckItemTitle({
   deliveryReviewSiteId?: string;
   disputes: NpShopCheckReport["items"];
 }) {
-  if (deliveryReviewSiteId && item.source === "deliveries") {
-    const shipment = npParseShopDeliveryKey(item.key);
-    if (shipment && item.label === `Order ${shipment.orderId}`)
+  if (
+    deliveryReviewSiteId &&
+    (item.source === "deliveries" ||
+      item.source === "returnDeliveries" ||
+      item.source === "exchangeDeliveries")
+  ) {
+    const shipment = npParseShopDeliverySubject(item.key);
+    if (shipment?.source === item.source && item.label === `Order ${shipment.orderId}`)
       return (
         <ShopDeliveryReview
           siteId={deliveryReviewSiteId}
           item={item}
-          shipmentId={shipment.shipmentId}
+          shipment={shipment}
           savedStatus={statusNames[item.status]}
         />
       );

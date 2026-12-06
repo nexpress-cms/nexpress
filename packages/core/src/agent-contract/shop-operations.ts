@@ -3,7 +3,13 @@ import { npIsCanonicalSiteId } from "../sites/id-contract.js";
 
 // These sources are present in every saved report, including those from before fulfillment checks.
 const originalShopCheckSources = ["inventory", "returns", "notifications"] as const;
-const additionalShopCheckSources = ["fulfillments", "disputes", "deliveries"] as const;
+const additionalShopCheckSources = [
+  "fulfillments",
+  "disputes",
+  "deliveries",
+  "returnDeliveries",
+  "exchangeDeliveries",
+] as const;
 
 /** A deterministic, Shop-owned Studio recipe. No provider connection or Gateway scope is required. */
 export const npShopOperationsRecipe = {
@@ -230,6 +236,31 @@ export function npParseShopDeliveryKey(
   return { orderId, shipmentId };
 }
 
+export type NpShopDeliverySubject =
+  | { source: "deliveries"; orderId: string; shipmentId: string }
+  | { source: "returnDeliveries"; orderId: string; returnId: string; logisticsId: string }
+  | { source: "exchangeDeliveries"; orderId: string; exchangeId: string; shipmentId: string };
+
+export const npShopDeliveryReviewHrefs = {
+  deliveries: "/admin/plugins/shop#shop-tracking-events",
+  returnDeliveries: "/admin/plugins/shop#shop-return-tracking-events",
+  exchangeDeliveries: "/admin/plugins/shop#shop-tracking-events",
+} as const;
+
+export function npParseShopDeliverySubject(key: unknown): NpShopDeliverySubject | null {
+  const outbound = npParseShopDeliveryKey(key);
+  if (outbound) return { source: "deliveries", ...outbound };
+  if (typeof key !== "string" || key.length > 200) return null;
+  const parts = key.split(":");
+  if (parts.length !== 4 || !parts.slice(1).every((id) => shopUuid.test(id))) return null;
+  const [prefix, orderId, caseId, shipmentId] = parts;
+  if (prefix === "return-tracking")
+    return { source: "returnDeliveries", orderId, returnId: caseId, logisticsId: shipmentId };
+  if (prefix === "exchange-tracking")
+    return { source: "exchangeDeliveries", orderId, exchangeId: caseId, shipmentId };
+  return null;
+}
+
 export const npShopDeliveryReviewActions = { review: "reviewOperationsDelivery" } as const;
 export const npShopDeliveryReviewStatuses = [
   "in-transit",
@@ -241,7 +272,7 @@ export const npShopDeliveryReviewStatuses = [
 export interface NpShopDeliveryReview {
   siteId: string;
   key: string;
-  /** The latest verified event for this outbound shipment, when its bindings still hold. */
+  /** The latest verified event for the selected shipment, when its bindings still hold. */
   current: { status: (typeof npShopDeliveryReviewStatuses)[number]; occurredAt: string } | null;
 }
 
@@ -249,7 +280,7 @@ export function npIsShopDeliveryReview(value: unknown): value is NpShopDeliveryR
   if (
     !record(value, ["siteId", "key", "current"]) ||
     !npIsCanonicalSiteId(value.siteId) ||
-    !npParseShopDeliveryKey(value.key)
+    !npParseShopDeliverySubject(value.key)
   )
     return false;
   const { current } = value;
@@ -632,6 +663,8 @@ export interface NpShopCheckReport {
     disputes?: NpShopCheckCoverage;
     /** Absent on reports saved before outbound delivery checks. */
     deliveries?: NpShopCheckCoverage;
+    returnDeliveries?: NpShopCheckCoverage;
+    exchangeDeliveries?: NpShopCheckCoverage;
   };
   items: NpShopCheckItem[];
   /** Observed urgent items beyond tracking capacity. Bounded reads can miss more. */
@@ -695,9 +728,10 @@ export function npIsShopCheckSettings(value: unknown): value is NpShopCheckSetti
 
 function checkTarget(source: unknown, key: string, href: unknown): boolean {
   if (typeof href !== "string" || href.length > 256) return false;
-  if (source === "deliveries")
+  if (source === "deliveries" || source === "returnDeliveries" || source === "exchangeDeliveries")
     return (
-      href === "/admin/plugins/shop#shop-tracking-events" && npParseShopDeliveryKey(key) !== null
+      href === npShopDeliveryReviewHrefs[source] &&
+      npParseShopDeliverySubject(key)?.source === source
     );
   if (source === "disputes")
     return href === "/admin/plugins/shop#shop-payment-disputes" && npIsShopDisputeKey(key);

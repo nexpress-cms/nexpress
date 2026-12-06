@@ -207,7 +207,7 @@ export function requireExchangeBookingRow(
   return booking;
 }
 
-function requireExchangeRow(
+export function requireExchangeRow(
   value: unknown,
   expiresAt: Date | null,
   key: string,
