@@ -156,7 +156,7 @@
     "@nexpress/wp-import": "workspace:*",
     "@nexpress/xliff": "workspace:*",
     "dotenv": "^17.2.4",
-    "drizzle-orm": "^0.45.2"
+    "drizzle-orm": "^0.45.4"
   },
   "peerDependencies": {
     "drizzle-kit": "^0.31.0",
@@ -179,7 +179,7 @@
     "@types/pg": "^8.23.1",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.4",
-    "drizzle-kit": "^0.31.10",
+    "drizzle-kit": "^0.31.11",
     "next": "^16.4.6",
     "pg": "^8.23.0",
     "react": "^19.2.8",

@@ -217,7 +217,7 @@
     "@aws-sdk/client-s3": "^3.1131.0",
     "@node-rs/argon2": "^2.1.0",
     "cron-parser": "^5.10.1",
-    "drizzle-orm": "^0.45.2",
+    "drizzle-orm": "^0.45.4",
     "intl-messageformat": "^12.1.0",
     "ipaddr.js": "2.5.0",
     "jose": "^6.2.12",
@@ -231,7 +231,7 @@
   "devDependencies": {
     "@types/pg": "^8.23.1",
     "@typescript/native": "npm:typescript@^7.0.2",
-    "drizzle-kit": "^0.31.10",
+    "drizzle-kit": "^0.31.11",
     "tsup": "^8.5.0",
     "typescript": "npm:@typescript/typescript6@^6.0.2"
   },

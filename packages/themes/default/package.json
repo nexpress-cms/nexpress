@@ -43,7 +43,7 @@
     "@nexpress/editor": "workspace:*",
     "@nexpress/next": "workspace:*",
     "@nexpress/theme": "workspace:*",
-    "drizzle-orm": "^0.45.2"
+    "drizzle-orm": "^0.45.4"
   },
   "devDependencies": {
     "@types/node": "^26.5.1",
