@@ -215,7 +215,7 @@
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1131.0",
-    "@node-rs/argon2": "^2.1.0",
+    "@node-rs/argon2": "^2.2.2",
     "cron-parser": "^5.10.1",
     "drizzle-orm": "^0.45.2",
     "intl-messageformat": "^12.1.0",
