@@ -38,7 +38,7 @@
   "dependencies": {
     "@nexpress/core": "workspace:*",
     "@nexpress/translation": "workspace:*",
-    "gettext-parser": "^9.1.1"
+    "gettext-parser": "^10.0.0"
   },
   "devDependencies": {
     "@types/gettext-parser": "^9.0.0",
